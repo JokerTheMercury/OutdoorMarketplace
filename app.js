@@ -1,0 +1,473 @@
+(() => {
+  "use strict";
+  const S = window.SEED;
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const baht = (n) => "฿" + Number(n).toLocaleString("en-US");
+  const ico = (n, c = "ico") => `<svg class="${c}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+  const DAY = 864e5;
+  const reduce = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  /* =====================================================================
+     Data layer (demo): seed + localStorage. Swap this block for a real
+     backend later; views only call db.* functions.
+     ===================================================================== */
+  const KEY = "om-demo-v1";
+  const now = Date.now();
+  const seedState = () => ({
+    listings: S.listings.map((l, i) => ({ ...l, no: S.listings.length - i, at: now - l.daysAgo * DAY - i * 3600e3, photos: [] })),
+    threads: S.threads.map((t, i) => ({ ...t, no: S.threads.length - i, at: now - t.daysAgo * DAY - i * 3600e3,
+      replies: t.replies.map((r, j) => ({ ...r, at: now - r.daysAgo * DAY + j * 600e3 })) })),
+    conversations: S.conversations.map((c) => ({ ...c, read: true, messages: c.messages.map((m, j) => ({ ...m, at: now - m.daysAgo * DAY + j * 900e3 })) })),
+    seq: { L: 100, T: 100, C: 100 }
+  });
+  let st;
+  try { st = JSON.parse(localStorage.getItem(KEY)) || seedState(); } catch { st = seedState(); }
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { toast("Browser storage is full. Try smaller photos."); } };
+  const user = (id) => S.users.find((u) => u.id === id) || { name: "Member", province: "" };
+  const db = {
+    listings: () => st.listings,
+    listing: (id) => st.listings.find((l) => l.id === id),
+    addListing(d) { const id = "L" + ++st.seq.L; const no = Math.max(0, ...st.listings.map((l) => l.no)) + 1; st.listings.unshift({ ...d, id, no, at: Date.now(), seller: S.me.id }); save(); return id; },
+    markSold(id) { const l = db.listing(id); l.sold = true; save(); },
+    threads: () => st.threads,
+    thread: (id) => st.threads.find((t) => t.id === id),
+    addThread(d) { const id = "T" + ++st.seq.T; const no = Math.max(0, ...st.threads.map((t) => t.no)) + 1; st.threads.unshift({ ...d, id, no, at: Date.now(), author: S.me.id, replies: [] }); save(); return id; },
+    reply(id, body) { db.thread(id).replies.push({ author: S.me.id, body, at: Date.now() }); save(); },
+    convos: () => st.conversations,
+    convo: (id) => st.conversations.find((c) => c.id === id),
+    convoFor(listingId) {
+      let c = st.conversations.find((x) => x.listing === listingId);
+      if (!c) { const l = db.listing(listingId); c = { id: "C" + ++st.seq.C, listing: listingId, with: l.seller, messages: [], read: true }; st.conversations.unshift(c); save(); }
+      return c;
+    },
+    send(cid, body) {
+      const c = db.convo(cid); c.messages.push({ from: S.me.id, body, at: Date.now() }); save();
+      // Demo only: a labelled automatic reply so the flow can be tried end to end.
+      if (c.messages.filter((m) => m.from !== S.me.id).length === 0 || Math.random() < 0.5) {
+        setTimeout(() => { c.messages.push({ from: c.with, body: "Demo auto-reply: thanks, I'll get back to you soon.", at: Date.now(), auto: true }); c.read = location.hash === "#/messages/" + cid; save(); renderUnread(); if (location.hash === "#/messages/" + cid) route(); }, 1600);
+      }
+    },
+    reset() { localStorage.removeItem(KEY); st = seedState(); }
+  };
+
+  /* =====================================================================
+     Helpers
+     ===================================================================== */
+  function ago(t) {
+    const d = Math.floor((Date.now() - t) / DAY);
+    if (d <= 0) { const h = Math.floor((Date.now() - t) / 3600e3); return h <= 0 ? "just now" : `${h} h ago`; }
+    return d === 1 ? "yesterday" : d < 30 ? `${d} days ago` : new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  }
+  const dateCol = (t) => new Date(t).toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
+  const kindLabel = { sell: "For sale", wanted: "Wanted", exchange: "Exchange" };
+  function stamp(l, cls = "") {
+    if (l.sold) return `<span class="stamp stamp-sold ${cls}">Sold</span>`;
+    return `<span class="stamp stamp-${l.kind} ${cls}">${kindLabel[l.kind]}</span>`;
+  }
+  function priceCell(l) {
+    if (l.kind === "exchange") return `<span class="px-ex">Swap for</span> ${esc(l.exchangeFor || "offers")}`;
+    if (l.kind === "wanted") return `<span class="px-ex">Up to</span> ${baht(l.price)}`;
+    return `<span class="px">${baht(l.price)}</span>`;
+  }
+  function photo(l, cls = "ph") {
+    if (l.photos && l.photos[0]) return `<img class="${cls}" src="${l.photos[0]}" alt="${esc(l.title)}">`;
+    return `<span class="${cls} ph-draw" role="img" aria-label="Sketch of ${esc(S.categories[l.cat] || "item")}, no photo">${ico(l.icon || "other", "ph-ico")}</span>`;
+  }
+  let toastT;
+  function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), 2800); }
+  function renderUnread() {
+    const n = st.conversations.filter((c) => !c.read).length;
+    const b = $("#unread"); b.hidden = !n; b.textContent = n; b.setAttribute("aria-label", `${n} unread`);
+  }
+  const main = $("#main");
+  function view(html, title) {
+    main.innerHTML = html;
+    document.title = (title ? title + " · " : "") + "OutdoorMarketplace";
+  }
+
+  /* =====================================================================
+     Market (the register)
+     ===================================================================== */
+  const mf = { kind: "all", cat: "all", cond: "all", q: "", sort: "new" };
+  function marketView() {
+    const counts = { all: st.listings.length };
+    for (const k of ["sell", "wanted", "exchange"]) counts[k] = st.listings.filter((l) => l.kind === k).length;
+    view(`
+      <section class="page" aria-labelledby="mTitle">
+        <div class="page-head">
+          <h1 id="mTitle">Gear register</h1>
+          <p>Sell, look for, or swap gear with other outdoor people. Message the poster to ask questions or make an offer.</p>
+        </div>
+        <div class="dividers" role="tablist" aria-label="Kind of entry">
+          ${["all", "sell", "wanted", "exchange"].map((k) => `<button type="button" role="tab" aria-selected="${mf.kind === k}" data-kind="${k}">${k === "all" ? "All entries" : kindLabel[k]}<span class="n">${counts[k]}</span></button>`).join("")}
+        </div>
+        <div class="sheet">
+          <div class="tools">
+            <label class="fld fld-q"><span>Search</span><input type="search" id="q" value="${esc(mf.q)}" placeholder="Item or brand, e.g. tent, Salomon"></label>
+            <label class="fld"><span>Category</span><select id="fcat"><option value="all">All categories</option>${Object.entries(S.categories).map(([k, v]) => `<option value="${k}" ${mf.cat === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+            <label class="fld"><span>Condition</span><select id="fcond"><option value="all">Any condition</option>${S.conditions.map((c) => `<option ${mf.cond === c ? "selected" : ""}>${c}</option>`).join("")}</select></label>
+            <label class="fld"><span>Sort</span><select id="fsort"><option value="new" ${mf.sort === "new" ? "selected" : ""}>Newest first</option><option value="low" ${mf.sort === "low" ? "selected" : ""}>Price, low to high</option><option value="high" ${mf.sort === "high" ? "selected" : ""}>Price, high to low</option></select></label>
+          </div>
+          <div class="ledger" role="table" aria-label="Gear entries">
+            <div class="lg-head" role="row"><span role="columnheader">No.</span><span role="columnheader">Date</span><span role="columnheader" class="c-item">Item</span><span role="columnheader">Condition</span><span role="columnheader">Where</span><span role="columnheader" class="c-price">Price / swap</span></div>
+            <div id="rows" role="rowgroup"></div>
+          </div>
+        </div>
+      </section>`, "Gear register");
+    drawRows();
+    $$(".dividers button").forEach((b) => b.addEventListener("click", () => { mf.kind = b.dataset.kind; $$(".dividers button").forEach((x) => x.setAttribute("aria-selected", String(x === b))); drawRows(); }));
+    $("#q").addEventListener("input", (e) => { mf.q = e.target.value; drawRows(); });
+    $("#fcat").addEventListener("change", (e) => { mf.cat = e.target.value; drawRows(); });
+    $("#fcond").addEventListener("change", (e) => { mf.cond = e.target.value; drawRows(); });
+    $("#fsort").addEventListener("change", (e) => { mf.sort = e.target.value; drawRows(); });
+  }
+  function drawRows() {
+    const q = mf.q.trim().toLowerCase();
+    let list = st.listings.filter((l) => (mf.kind === "all" || l.kind === mf.kind) && (mf.cat === "all" || l.cat === mf.cat) && (mf.cond === "all" || l.cond === mf.cond)
+      && (!q || (l.title + " " + l.brand + " " + l.body).toLowerCase().includes(q)));
+    const pv = (l) => (l.kind === "exchange" ? Infinity : l.price);
+    if (mf.sort === "low") list.sort((a, b) => pv(a) - pv(b));
+    else if (mf.sort === "high") list.sort((a, b) => (b.kind === "exchange" ? -1 : b.price) - (a.kind === "exchange" ? -1 : a.price));
+    else list.sort((a, b) => b.at - a.at);
+    const rows = $("#rows");
+    if (!list.length) {
+      rows.innerHTML = `<div class="lg-empty"><p>No entries match. Try another category, or post a <a href="#/post?kind=wanted">Wanted</a> entry so sellers can find you.</p></div>`;
+      return;
+    }
+    rows.innerHTML = list.map((l) => `
+      <a class="lg-row${l.sold ? " is-sold" : ""}" role="row" href="#/item/${l.id}">
+        <span role="cell" class="c-no">${String(l.no).padStart(3, "0")}</span>
+        <span role="cell" class="c-date">${dateCol(l.at)}</span>
+        <span role="cell" class="c-item">
+          ${photo(l)}
+          <span class="it-text"><span class="it-title">${esc(l.title)}</span><span class="it-brand">${esc(l.brand)} · ${esc(S.categories[l.cat])}</span></span>
+        </span>
+        <span role="cell" class="c-cond">${esc(l.cond)}</span>
+        <span role="cell" class="c-where">${esc(l.province)}</span>
+        <span role="cell" class="c-price">${priceCell(l)}</span>
+        <span class="c-stamp">${stamp(l)}</span>
+      </a>`).join("");
+  }
+
+  /* =====================================================================
+     Listing detail
+     ===================================================================== */
+  function itemView(id) {
+    const l = db.listing(id);
+    if (!l) return notFound("That entry isn't in the register.");
+    const u = user(l.seller), mine = l.seller === S.me.id;
+    const brandThreads = l.brand && l.brand !== "Any" ? st.threads.filter((t) => t.brand === l.brand) : [];
+    view(`
+      <article class="page item">
+        <a class="back" href="#/market">${ico("back")}Back to the register</a>
+        <div class="entry">
+          <div class="entry-media">
+            ${l.photos && l.photos.length ? l.photos.map((p, i) => `<img src="${p}" alt="${esc(l.title)}, photo ${i + 1}">`).join("") : photo(l, "ph-big")}
+          </div>
+          <div class="entry-text">
+            <p class="entry-no">Entry No. ${String(l.no).padStart(3, "0")} · ${ago(l.at)}</p>
+            <h1>${esc(l.title)}</h1>
+            ${stamp(l, "stamp-big")}
+            <p class="entry-price">${priceCell(l)}</p>
+            <dl class="facts">
+              <div><dt>Brand</dt><dd>${esc(l.brand)}</dd></div>
+              <div><dt>Category</dt><dd>${esc(S.categories[l.cat])}</dd></div>
+              <div><dt>Condition</dt><dd>${esc(l.cond)}</dd></div>
+              <div><dt>Where</dt><dd>${esc(l.province)}</dd></div>
+              <div><dt>Posted by</dt><dd>${esc(u.name)}</dd></div>
+            </dl>
+            <p class="entry-body">${esc(l.body)}</p>
+            <div class="entry-actions">
+              ${mine
+                ? (l.sold ? `<p class="muted">You marked this entry as done.</p>` : `<button type="button" class="btn btn-stamp" data-act="sold" data-id="${l.id}">Mark as ${l.kind === "wanted" ? "found" : l.kind === "exchange" ? "swapped" : "sold"}</button>`)
+                : l.sold ? `<p class="muted">This entry is closed.</p>` : `<a class="btn btn-stamp" href="#/messages/${db.convoFor(l.id).id}">${ico("mail")}Message ${esc(u.name.split(" ")[0])}</a>`}
+              <a class="link" href="#/safety">${ico("shield")}Trading safely</a>
+            </div>
+          </div>
+        </div>
+        ${l.brand && l.brand !== "Any" ? `
+        <section class="aside-board" aria-labelledby="bt">
+          <h2 id="bt">What the board says about ${esc(l.brand)}</h2>
+          ${brandThreads.length ? `<ul class="mini-threads">${brandThreads.map((t) => `<li><a href="#/thread/${t.id}">${esc(t.title)}</a> <span class="muted">${t.replies.length} replies</span></li>`).join("")}</ul>`
+            : `<p class="muted">No threads about ${esc(l.brand)} yet.</p>`}
+          <a class="link" href="#/new-thread?brand=${encodeURIComponent(l.brand)}">${ico("pen")}Start a thread about ${esc(l.brand)}</a>
+        </section>` : ""}
+      </article>`, l.title);
+  }
+
+  /* =====================================================================
+     Board
+     ===================================================================== */
+  const bf = { topic: "all" };
+  function boardView() {
+    const brands = [...new Set(st.threads.map((t) => t.brand).filter(Boolean))].sort();
+    view(`
+      <section class="page" aria-labelledby="bTitle">
+        <div class="page-head">
+          <h1 id="bTitle">Board</h1>
+          <p>Talk about brands, gear and trips. Ask before you buy second hand.</p>
+          <a class="btn btn-ghost" href="#/new-thread">${ico("pen")}Start a thread</a>
+        </div>
+        <div class="dividers" role="tablist" aria-label="Topic">
+          ${[["all", "All topics"], ...Object.entries(S.boardTopics)].map(([k, v]) => `<button type="button" role="tab" aria-selected="${bf.topic === k}" data-topic="${k}">${v}</button>`).join("")}
+        </div>
+        <div class="sheet">
+          ${brands.length ? `<p class="brand-line"><span>Brands talked about:</span> ${brands.map((b) => `<button type="button" class="chip" data-brand="${esc(b)}">${esc(b)}</button>`).join("")}</p>` : ""}
+          <ol class="threads" id="threads"></ol>
+        </div>
+      </section>`, "Board");
+    drawThreads();
+    $$(".dividers button").forEach((b) => b.addEventListener("click", () => { bf.topic = b.dataset.topic; bf.brand = null; $$(".dividers button").forEach((x) => x.setAttribute("aria-selected", String(x === b))); drawThreads(); }));
+    $$(".chip[data-brand]").forEach((b) => b.addEventListener("click", () => { bf.brand = bf.brand === b.dataset.brand ? null : b.dataset.brand; $$(".chip[data-brand]").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.brand === bf.brand))); drawThreads(); }));
+  }
+  function drawThreads() {
+    const list = st.threads.filter((t) => (bf.topic === "all" || t.topic === bf.topic) && (!bf.brand || t.brand === bf.brand))
+      .sort((a, b) => last(b) - last(a));
+    $("#threads").innerHTML = list.length ? list.map((t) => `
+      <li class="th-row">
+        <span class="c-no">${String(t.no).padStart(3, "0")}</span>
+        <div class="th-main">
+          <a class="th-title" href="#/thread/${t.id}">${esc(t.title)}</a>
+          <span class="th-meta">${esc(S.boardTopics[t.topic])}${t.brand ? ` · <b>${esc(t.brand)}</b>` : ""} · started by ${esc(user(t.author).name)}</span>
+        </div>
+        <span class="th-count"><b>${t.replies.length}</b> ${t.replies.length === 1 ? "reply" : "replies"}</span>
+        <span class="th-last">${ago(last(t))}</span>
+      </li>`).join("") : `<li class="lg-empty"><p>No threads here yet. <a href="#/new-thread">Start the first one.</a></p></li>`;
+  }
+  const last = (t) => (t.replies.length ? t.replies[t.replies.length - 1].at : t.at);
+
+  function threadView(id) {
+    const t = db.thread(id);
+    if (!t) return notFound("That thread isn't on the board.");
+    const forSale = t.brand ? st.listings.filter((l) => l.brand === t.brand && !l.sold) : [];
+    view(`
+      <article class="page thread">
+        <a class="back" href="#/board">${ico("back")}Back to the board</a>
+        <header class="th-head">
+          <p class="entry-no">Thread No. ${String(t.no).padStart(3, "0")} · ${esc(S.boardTopics[t.topic])}${t.brand ? " · " + esc(t.brand) : ""}</p>
+          <h1>${esc(t.title)}</h1>
+        </header>
+        <ol class="posts">
+          ${[{ author: t.author, body: t.body, at: t.at, first: true }, ...t.replies].map((p, i) => `
+          <li class="post${p.author === S.me.id ? " mine" : ""}">
+            <div class="post-head"><b>${esc(user(p.author).name)}</b><span class="muted">${esc(user(p.author).province)} · ${ago(p.at)}</span><span class="post-n">#${i + 1}</span></div>
+            <p>${esc(p.body)}</p>
+          </li>`).join("")}
+        </ol>
+        <form class="reply" id="replyForm">
+          <label for="replyText">Add a reply</label>
+          <textarea id="replyText" required maxlength="2000" placeholder="Share what you know. Be specific and kind."></textarea>
+          <button type="submit" class="btn btn-stamp">${ico("send")}Post reply</button>
+        </form>
+        ${forSale.length ? `
+        <section class="aside-board" aria-labelledby="fs">
+          <h2 id="fs">${esc(t.brand)} in the register</h2>
+          <ul class="mini-threads">${forSale.map((l) => `<li><a href="#/item/${l.id}">${esc(l.title)}</a> <span class="muted">${kindLabel[l.kind]} · ${l.kind === "exchange" ? "swap" : baht(l.price)}</span></li>`).join("")}</ul>
+        </section>` : ""}
+      </article>`, t.title);
+    $("#replyForm").addEventListener("submit", (e) => {
+      e.preventDefault(); const v = $("#replyText").value.trim(); if (!v) return;
+      db.reply(id, v); route(); toast("Reply posted."); requestAnimationFrame(() => $$(".post").at(-1)?.scrollIntoView({ block: "center", behavior: reduce() ? "auto" : "smooth" }));
+    });
+  }
+
+  /* =====================================================================
+     Messages
+     ===================================================================== */
+  function messagesView(cid) {
+    const list = [...st.conversations].filter((c) => c.messages.length || c.id === cid).sort((a, b) => (b.messages.at(-1)?.at || 0) - (a.messages.at(-1)?.at || 0));
+    const c = cid ? db.convo(cid) : null;
+    if (c) { c.read = true; save(); renderUnread(); }
+    const l = c && db.listing(c.listing);
+    view(`
+      <section class="page msgs${c ? " has-convo" : ""}" aria-labelledby="msgTitle">
+        <div class="page-head"><h1 id="msgTitle">Messages</h1><p>Private between you and the other person. Nobody else can read them.</p></div>
+        <div class="msg-wrap">
+          <nav class="convos" aria-label="Conversations">
+            ${list.length ? list.map((x) => { const xl = db.listing(x.listing); return `
+              <a class="convo${x.id === cid ? " on" : ""}${x.read ? "" : " unread"}" href="#/messages/${x.id}" ${x.id === cid ? 'aria-current="page"' : ""}>
+                <b>${esc(user(x.with).name)}</b><span>${esc(xl ? xl.title : "Listing")}</span>
+                <span class="muted c-prev">${x.messages.length ? esc(x.messages.at(-1).body) : "No messages yet"}</span>
+              </a>`; }).join("") : `<p class="muted pad">No conversations yet. Open an entry in the register and message the poster.</p>`}
+          </nav>
+          <div class="convo-pane">
+            ${c ? `
+              <div class="cv-head">
+                <a class="back cv-back" href="#/messages">${ico("back")}All messages</a>
+                <div><b>${esc(user(c.with).name)}</b> about <a href="#/item/${l.id}">${esc(l.title)}</a></div>
+                ${stamp(l)}
+              </div>
+              <ol class="bubbles" id="bubbles">
+                ${c.messages.length ? c.messages.map((m) => `<li class="bub${m.from === S.me.id ? " me" : ""}"><p>${esc(m.body)}</p><span>${ago(m.at)}${m.auto ? " · automatic demo reply" : ""}</span></li>`).join("")
+                  : `<li class="hint">Say hi and ask about the item. Agree on price, meet-up or shipping here.</li>`}
+              </ol>
+              <form class="composer" id="composer">
+                <label class="visually-hidden" for="msgText">Message</label>
+                <textarea id="msgText" rows="1" maxlength="1000" placeholder="Write a message" required></textarea>
+                <button type="submit" class="btn btn-stamp" aria-label="Send">${ico("send")}<span>Send</span></button>
+              </form>`
+            : `<div class="cv-empty"><p>Pick a conversation.</p></div>`}
+          </div>
+        </div>
+      </section>`, "Messages");
+    if (c) {
+      const b = $("#bubbles"); b.scrollTop = b.scrollHeight;
+      const ta = $("#msgText");
+      ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#composer").requestSubmit(); } });
+      $("#composer").addEventListener("submit", (e) => { e.preventDefault(); const v = ta.value.trim(); if (!v) return; db.send(c.id, v); route(); $("#msgText")?.focus(); });
+      if (matchMedia("(min-width: 761px)").matches) ta.focus({ preventScroll: true });
+    }
+  }
+
+  /* =====================================================================
+     Post an entry
+     ===================================================================== */
+  function postView(params) {
+    const kind = ["sell", "wanted", "exchange"].includes(params.get("kind")) ? params.get("kind") : "sell";
+    view(`
+      <section class="page form-page" aria-labelledby="pTitle">
+        <a class="back" href="#/market">${ico("back")}Back to the register</a>
+        <div class="page-head"><h1 id="pTitle">Post an entry</h1><p>Be honest about condition. Clear photos and details get faster replies.</p></div>
+        <form class="sheet form" id="postForm" novalidate>
+          <fieldset class="kinds"><legend>What kind of entry?</legend>
+            ${["sell", "wanted", "exchange"].map((k) => `<label><input type="radio" name="kind" value="${k}" ${k === kind ? "checked" : ""}><span class="stamp stamp-${k}">${kindLabel[k]}</span></label>`).join("")}
+          </fieldset>
+          <label class="fld"><span>Title</span><input name="title" required maxlength="80" placeholder="e.g. 2-person tent, used 3 nights"></label>
+          <div class="two">
+            <label class="fld"><span>Brand</span><input name="brand" required maxlength="40" placeholder="e.g. Naturehike, or Any" list="brandList"></label>
+            <label class="fld"><span>Category</span><select name="cat" required>${Object.entries(S.categories).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></label>
+          </div>
+          <datalist id="brandList">${[...new Set(st.listings.map((l) => l.brand))].map((b) => `<option value="${esc(b)}">`).join("")}</datalist>
+          <div class="two">
+            <label class="fld"><span>Condition</span><select name="cond" required>${S.conditions.map((c) => `<option>${c}</option>`).join("")}</select></label>
+            <label class="fld"><span>Province</span><select name="province" required>${S.provinces.map((p) => `<option ${p === S.me.province ? "selected" : ""}>${p}</option>`).join("")}</select></label>
+          </div>
+          <label class="fld" data-for="price"><span id="priceLabel">Price (฿)</span><input name="price" type="number" inputmode="numeric" min="0" step="10" placeholder="0"></label>
+          <label class="fld" data-for="exchange"><span>Swap for</span><input name="exchangeFor" maxlength="80" placeholder="e.g. same shoe in EU 42, or a sleeping pad"></label>
+          <label class="fld"><span>Details</span><textarea name="body" required maxlength="1500" placeholder="How much it's been used, any marks or repairs, what's included, meet-up or shipping."></textarea></label>
+          <div class="fld"><span>Photos (up to 4)</span>
+            <label class="drop"><input type="file" id="photos" accept="image/*" multiple>${ico("camera")}<span>Add photos</span><small>Saved in this browser only during the demo</small></label>
+            <div class="thumbs" id="thumbs"></div>
+          </div>
+          <p class="form-err" id="formErr" role="alert"></p>
+          <button type="submit" class="btn btn-stamp btn-wide">${ico("pen")}Add to the register</button>
+        </form>
+      </section>`, "Post an entry");
+    const f = $("#postForm"), photos = [];
+    const sync = () => {
+      const k = f.kind.value;
+      $("[data-for=price]").hidden = k === "exchange";
+      $("[data-for=exchange]").hidden = k !== "exchange";
+      $("#priceLabel").textContent = k === "wanted" ? "Budget, up to (฿)" : "Price (฿)";
+    };
+    f.addEventListener("change", (e) => { if (e.target.name === "kind") sync(); }); sync();
+    $("#photos").addEventListener("change", async (e) => {
+      for (const file of [...e.target.files].slice(0, 4 - photos.length)) photos.push(await shrink(file));
+      $("#thumbs").innerHTML = photos.map((p, i) => `<span class="thumb"><img src="${p}" alt="Photo ${i + 1}"><button type="button" data-rm="${i}" aria-label="Remove photo ${i + 1}">${ico("close")}</button></span>`).join("");
+      e.target.value = "";
+    });
+    $("#thumbs").addEventListener("click", (e) => { const b = e.target.closest("[data-rm]"); if (!b) return; photos.splice(+b.dataset.rm, 1); b.parentElement.remove(); $$("#thumbs [data-rm]").forEach((x, i) => (x.dataset.rm = i)); });
+    f.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const d = Object.fromEntries(new FormData(f)); const k = d.kind;
+      const miss = [];
+      if (!d.title.trim()) miss.push("a title"); if (!d.brand.trim()) miss.push("a brand (or 'Any')"); if (!d.body.trim()) miss.push("some details");
+      if (k !== "exchange" && !(Number(d.price) > 0)) miss.push(k === "wanted" ? "a budget" : "a price");
+      if (k === "exchange" && !d.exchangeFor.trim()) miss.push("what you'd swap for");
+      if (miss.length) { $("#formErr").textContent = "Please add " + (miss.length > 1 ? miss.slice(0, -1).join(", ") + " and " + miss.at(-1) : miss[0]) + "."; f.querySelector(":invalid, input[name=title]")?.focus(); return; }
+      const icons = { shelter: "tent", packs: "pack", footwear: "shoe", clothing: "jacket", climbing: "draw", cooking: "stove", sleep: "bag", lights: "lamp", other: "other" };
+      const id = db.addListing({ kind: k, title: d.title.trim(), brand: d.brand.trim(), cat: d.cat, cond: d.cond, province: d.province,
+        price: k === "exchange" ? 0 : Number(d.price), exchangeFor: d.exchangeFor?.trim(), body: d.body.trim(), photos, icon: icons[d.cat] });
+      location.hash = "#/item/" + id;
+      sessionStorage.setItem("om-stamp", id);
+    });
+  }
+  function shrink(file) {
+    return new Promise((res) => {
+      const img = new Image(), url = URL.createObjectURL(file);
+      img.onload = () => { const s = Math.min(1, 720 / Math.max(img.width, img.height)); const c = document.createElement("canvas"); c.width = img.width * s; c.height = img.height * s; c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); res(c.toDataURL("image/jpeg", 0.72)); };
+      img.onerror = () => res(""); img.src = url;
+    });
+  }
+
+  function newThreadView(params) {
+    const brand = params.get("brand") || "";
+    view(`
+      <section class="page form-page" aria-labelledby="ntTitle">
+        <a class="back" href="#/board">${ico("back")}Back to the board</a>
+        <div class="page-head"><h1 id="ntTitle">Start a thread</h1><p>Ask a question or share what you know. Name the brand so people can find it from listings.</p></div>
+        <form class="sheet form" id="ntForm">
+          <label class="fld"><span>Title</span><input name="title" required maxlength="120" placeholder="e.g. Are these trail shoes true to size?"></label>
+          <div class="two">
+            <label class="fld"><span>Topic</span><select name="topic">${Object.entries(S.boardTopics).map(([k, v]) => `<option value="${k}" ${brand && k === "brands" ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+            <label class="fld"><span>Brand (optional)</span><input name="brand" maxlength="40" value="${esc(brand)}" placeholder="e.g. Salomon"></label>
+          </div>
+          <label class="fld"><span>Your post</span><textarea name="body" required maxlength="3000" placeholder="Give enough detail for people to answer well."></textarea></label>
+          <button type="submit" class="btn btn-stamp btn-wide">${ico("pen")}Post thread</button>
+        </form>
+      </section>`, "Start a thread");
+    $("#ntForm").addEventListener("submit", (e) => {
+      e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
+      if (!d.title.trim() || !d.body.trim()) return e.target.reportValidity();
+      location.hash = "#/thread/" + db.addThread({ title: d.title.trim(), topic: d.topic, brand: d.brand.trim(), body: d.body.trim() });
+      toast("Thread posted.");
+    });
+  }
+
+  function safetyView() {
+    view(`
+      <article class="page prose" aria-labelledby="sTitle">
+        <a class="back" href="#/market">${ico("back")}Back to the register</a>
+        <h1 id="sTitle">Trading safely</h1>
+        <ol class="rules">
+          <li><b>Keep talk in Messages</b> until you trust the other person. You don't need to share your phone number or LINE.</li>
+          <li><b>Meet in public</b>, like a climbing gym, a mall or a busy café, and check the item before paying.</li>
+          <li><b>For shipping</b>, use tracked post and ask for photos of the actual item with today's date written on paper.</li>
+          <li><b>Never pay a deposit</b> to someone who pushes you to hurry or wants payment outside Thailand.</li>
+          <li><b>Safety gear</b> (ropes, harnesses, slings, helmets): ask about its age and history. Many climbers won't buy these used at all.</li>
+          <li><b>Be honest</b> about condition. The register works because people tell the truth.</li>
+        </ol>
+      </article>`, "Trading safely");
+  }
+
+  function notFound(msg) { view(`<section class="page"><div class="lg-empty"><p>${esc(msg)}</p><a class="btn btn-ghost" href="#/market">Go to the register</a></div></section>`, "Not found"); }
+
+  /* =====================================================================
+     Router
+     ===================================================================== */
+  function route() {
+    const [path, qs] = (location.hash.slice(1) || "/market").split("?");
+    const p = path.split("/").filter(Boolean), params = new URLSearchParams(qs || "");
+    const top = p[0] || "market";
+    $$("[data-nav]").forEach((a) => a.toggleAttribute("aria-current", a.dataset.nav === (top === "item" ? "market" : top === "thread" || top === "new-thread" ? "board" : top)));
+    if (top === "market") marketView();
+    else if (top === "item") itemView(p[1]);
+    else if (top === "board") boardView();
+    else if (top === "thread") threadView(p[1]);
+    else if (top === "messages") messagesView(p[1]);
+    else if (top === "post") postView(params);
+    else if (top === "new-thread") newThreadView(params);
+    else if (top === "safety") safetyView();
+    else notFound("That page isn't here.");
+    const fresh = sessionStorage.getItem("om-stamp");
+    if (fresh && top === "item" && p[1] === fresh) { sessionStorage.removeItem("om-stamp"); $(".stamp-big")?.classList.add("press"); toast("Your entry is in the register."); }
+  }
+  let lastTop = null;
+  window.addEventListener("hashchange", () => {
+    const top = location.hash.split("/")[1];
+    route();
+    if (top !== lastTop || top === "item" || top === "thread") { window.scrollTo(0, 0); main.focus({ preventScroll: true }); }
+    lastTop = top;
+  });
+
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("[data-act]"); if (!a) return;
+    if (a.dataset.act === "sold") { db.markSold(a.dataset.id); route(); $(".stamp-big")?.classList.add("press"); toast("Entry closed. Thanks for keeping the register tidy."); }
+    if (a.dataset.act === "reset-demo") { if (confirm("Reset the demo? Your posts and messages in this browser will be cleared.")) { db.reset(); location.hash = "#/market"; route(); toast("Demo reset."); } }
+  });
+
+  renderUnread();
+  route();
+})();
