@@ -4,6 +4,16 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#3d4a2e">
+<meta name="color-scheme" content="light dark">
+<script>
+  // Pick the theme before first paint so dark mode never flashes white.
+  (function () {
+    var saved = null;
+    try { saved = localStorage.getItem("om-theme"); } catch (e) {}
+    var dark = saved ? saved === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+  })();
+</script>
 <meta name="description" content="A web board for outdoor brands and a marketplace to sell, buy and exchange gear with other outdoor people in Thailand.">
 <title>OutdoorMarketplace · Gear register and board</title>
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">

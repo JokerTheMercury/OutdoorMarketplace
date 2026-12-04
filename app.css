@@ -42,6 +42,44 @@
   --shadow: 0 1px 2px rgba(27, 39, 56, 0.1), 0 12px 28px -14px rgba(27, 39, 56, 0.35);
 }
 
+:root { color-scheme: light; }
+
+/* Night register: same book, read by headlamp. Soft ink, no pure black or white. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #12171e;
+  --page: #19202a;
+  --rule: #263342;
+  --rule-strong: #3b4f66;
+  --margin: #ee8378;
+  --ink: #dde4ec;
+  --ink-2: #aeb9c6;
+  --ink-3: #8e9aab;
+  --canvas: #273220;
+  --canvas-2: #1a2215;
+  --canvas-ink: #e3e8da;
+  --v-sell: #bfa2ec;
+  --v-wanted: #f08a80;
+  --v-exchange: #86b6f0;
+  --v-sold: #a8a3b4;
+  --on-accent: #12171e;
+  --sell-hover: #d2bdf3;
+  --field: #10151c;
+  --hover: #1f2834;
+  --tab: #222c39;
+  --tab-hover: #1d2631;
+  --mine: #211d2e;
+  --cover-sub: #b3bea4;
+  --note-bg: #2c2814;
+  --note-line: #4a4220;
+  --note-ink: #efe3ad;
+  --bub-me-meta: #3b2a59;
+  --focus-ring: rgba(134, 182, 240, 0.3);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 12px 28px -14px rgba(0, 0, 0, 0.75);
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23dde4ec' stroke-width='2.2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+:root[data-theme="dark"] img { filter: brightness(0.9); }
+
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; scrollbar-color: var(--rule-strong) var(--paper); }
 body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; background: var(--paper); color: var(--ink); font: 400 1.0625rem/1.55 "Sarabun", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
