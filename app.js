@@ -42,8 +42,8 @@
       if (!c) { const l = db.listing(listingId); c = { id: "C" + ++st.seq.C, listing: listingId, with: l.seller, messages: [], read: true }; st.conversations.unshift(c); save(); }
       return c;
     },
-    send(cid, body) {
-      const c = db.convo(cid); c.messages.push({ from: S.me.id, body, at: Date.now() }); save();
+    send(cid, body, photos = []) {
+      const c = db.convo(cid); c.messages.push({ from: S.me.id, body, photos, at: Date.now() }); save();
       // Demo only: a labelled automatic reply so the flow can be tried end to end.
       if (c.messages.filter((m) => m.from !== S.me.id).length === 0 || Math.random() < 0.5) {
         setTimeout(() => { c.messages.push({ from: c.with, body: "Demo auto-reply: thanks, I'll get back to you soon.", at: Date.now(), auto: true }); c.read = location.hash === "#/messages/" + cid; save(); renderUnread(); if (location.hash === "#/messages/" + cid) route(); }, 1600);
@@ -269,15 +269,36 @@
       </article>`, t.title);
     $("#replyForm").addEventListener("submit", (e) => {
       e.preventDefault(); const v = $("#replyText").value.trim(); if (!v) return;
-      db.reply(id, v); route(); toast("Reply posted."); requestAnimationFrame(() => $$(".post").at(-1)?.scrollIntoView({ block: "center", behavior: reduce() ? "auto" : "smooth" }));
+      db.reply(id, v); route(); toast("Reply posted."); requestAnimationFrame(() => $$(".post").slice(-1)[0]?.scrollIntoView({ block: "center", behavior: reduce() ? "auto" : "smooth" }));
     });
   }
 
   /* =====================================================================
      Messages
      ===================================================================== */
+  // Spots what a scammer asks for. A nudge, not a filter: the person can still send.
+  function luhn(d) { let sum = 0; for (let i = 0; i < d.length; i++) { let n = +d[d.length - 1 - i]; if (i % 2) { n *= 2; if (n > 9) n -= 9; } sum += n; } return sum % 10 === 0; }
+  function sensitive(text) {
+    const runs = text.match(/\d[\d -]{11,22}\d/g) || [];
+    if (runs.some((r) => { const d = r.replace(/\D/g, ""); return d.length >= 13 && d.length <= 19 && luhn(d); })) return "a card number";
+    if (/\b(cvv|cvc|security code)\b|\bexp(iry|iration)?\b[^\n]{0,12}\d{2}\s*\/\s*\d{2}/i.test(text)) return "card details";
+    if (/\b(otp|one[- ]time (code|password)|verification code)\b|รหัส\s*otp|รหัสยืนยัน/i.test(text)) return "a one-time code";
+    if (/\b(password|passcode)\b|รหัสผ่าน/i.test(text)) return "a password";
+    if (/\bpin\b(\s*code)?\s*(is|:|=)?\s*\d{4,6}\b|รหัส\s*pin/i.test(text)) return "a PIN";
+    return null;
+  }
+
+  const MAX_MSG_PHOTOS = 4;
+  const preview = (m) => m.body || (m.photos && m.photos.length > 1 ? `${m.photos.length} photos` : "Photo");
+  function bubPhotos(m, mi) {
+    if (!m.photos || !m.photos.length) return "";
+    const who = m.from === S.me.id ? "your" : `${user(m.from).name}'s`;
+    return `<div class="bub-ph n${Math.min(m.photos.length, 4)}">${m.photos.map((p, i) =>
+      `<button type="button" data-view="${mi}:${i}" aria-label="Open ${who} photo ${i + 1} of ${m.photos.length}"><img src="${p}" alt=""></button>`).join("")}</div>`;
+  }
+
   function messagesView(cid) {
-    const list = [...st.conversations].filter((c) => c.messages.length || c.id === cid).sort((a, b) => (b.messages.at(-1)?.at || 0) - (a.messages.at(-1)?.at || 0));
+    const list = [...st.conversations].filter((c) => c.messages.length || c.id === cid).sort((a, b) => (b.messages.slice(-1)[0]?.at || 0) - (a.messages.slice(-1)[0]?.at || 0));
     const c = cid ? db.convo(cid) : null;
     if (c) { c.read = true; save(); renderUnread(); }
     const l = c && db.listing(c.listing);
@@ -289,7 +310,7 @@
             ${list.length ? list.map((x) => { const xl = db.listing(x.listing); return `
               <a class="convo${x.id === cid ? " on" : ""}${x.read ? "" : " unread"}" href="#/messages/${x.id}" ${x.id === cid ? 'aria-current="page"' : ""}>
                 <b>${esc(user(x.with).name)}</b><span>${esc(xl ? xl.title : "Listing")}</span>
-                <span class="muted c-prev">${x.messages.length ? esc(x.messages.at(-1).body) : "No messages yet"}</span>
+                <span class="muted c-prev">${x.messages.length ? esc(preview(x.messages.slice(-1)[0])) : "No messages yet"}</span>
               </a>`; }).join("") : `<p class="muted pad">No conversations yet. Open an entry in the register and message the poster.</p>`}
           </nav>
           <div class="convo-pane">
@@ -300,24 +321,93 @@
                 ${stamp(l)}
               </div>
               <ol class="bubbles" id="bubbles">
-                ${c.messages.length ? c.messages.map((m) => `<li class="bub${m.from === S.me.id ? " me" : ""}"><p>${esc(m.body)}</p><span>${ago(m.at)}${m.auto ? " · automatic demo reply" : ""}</span></li>`).join("")
+                ${c.messages.length ? c.messages.map((m, mi) => `<li class="bub${m.from === S.me.id ? " me" : ""}${m.photos && m.photos.length ? " has-ph" : ""}">${bubPhotos(m, mi)}${m.body ? `<p>${esc(m.body)}</p>` : ""}<span>${ago(m.at)}${m.auto ? " · automatic demo reply" : ""}</span></li>`).join("")
                   : `<li class="hint">Say hi and ask about the item. Agree on price, meet-up or shipping here.</li>`}
               </ol>
+              <div class="msg-warn" id="msgWarn">
+                ${ico("shield")}
+                <p><b>Never send passwords, OTP codes or card details here, not even as a photo.</b> <span class="warn-more">We will never ask for them, and nobody you trade with needs them. <a href="#/safety">Trading safely</a></span>
+                <span lang="th">ห้ามส่งรหัสผ่าน รหัส OTP หรือข้อมูลบัตรเครดิตทางข้อความ รวมถึงรูปถ่ายบัตร</span></p>
+              </div>
+              <div class="msg-alert" id="msgAlert" role="alert" hidden>
+                <p id="msgAlertText"></p>
+                <div class="msg-alert-acts">
+                  <button type="button" class="btn btn-ghost" data-alert="edit">Edit message</button>
+                  <button type="button" class="link-btn" data-alert="send">Send anyway</button>
+                </div>
+              </div>
+              <div class="att" id="att" hidden><div class="thumbs" id="attThumbs"></div><small id="attNote"></small></div>
               <form class="composer" id="composer">
+                <label class="attach-btn" title="Add photos">
+                  <input type="file" id="msgPhotos" accept="image/*" multiple>
+                  ${ico("camera")}<span class="visually-hidden">Add photos (up to ${MAX_MSG_PHOTOS})</span>
+                </label>
                 <label class="visually-hidden" for="msgText">Message</label>
-                <textarea id="msgText" rows="1" maxlength="1000" placeholder="Write a message" required></textarea>
+                <textarea id="msgText" rows="1" maxlength="1000" placeholder="Write a message" aria-describedby="msgWarn"></textarea>
                 <button type="submit" class="btn btn-stamp" aria-label="Send">${ico("send")}<span>Send</span></button>
               </form>`
             : `<div class="cv-empty"><p>Pick a conversation.</p></div>`}
           </div>
         </div>
+        <dialog class="viewer" id="viewer" aria-label="Photo">
+          <img id="viewerImg" alt="">
+          <button type="button" class="viewer-x" id="viewerX" aria-label="Close photo">${ico("close")}</button>
+        </dialog>
       </section>`, "Messages");
     if (c) {
       const b = $("#bubbles"); b.scrollTop = b.scrollHeight;
       const ta = $("#msgText");
-      ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#composer").requestSubmit(); } });
-      $("#composer").addEventListener("submit", (e) => { e.preventDefault(); const v = ta.value.trim(); if (!v) return; db.send(c.id, v); route(); $("#msgText")?.focus(); });
+      const form = $("#composer");
+      const submit = () => (form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event("submit", { cancelable: true })));
+      ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+      const alertBox = $("#msgAlert");
+      // Photos waiting to be sent with the next message
+      const att = [];
+      const drawAtt = (note = "") => {
+        $("#att").hidden = !att.length && !note;
+        $("#attThumbs").innerHTML = att.map((p, i) => `<span class="thumb"><img src="${p}" alt="Photo ${i + 1} to send"><button type="button" data-rm="${i}" aria-label="Remove photo ${i + 1}">${ico("close")}</button></span>`).join("");
+        $("#attNote").textContent = note || (att.length ? `${att.length} of ${MAX_MSG_PHOTOS} photos. Add a note or press Send.` : "");
+      };
+      $("#msgPhotos").addEventListener("change", async (e) => {
+        const files = [...e.target.files].filter((f) => f.type.startsWith("image/")); e.target.value = "";
+        const room = MAX_MSG_PHOTOS - att.length;
+        for (const file of files.slice(0, room)) { const d = await shrink(file); if (d) att.push(d); }
+        drawAtt(files.length > room ? `Up to ${MAX_MSG_PHOTOS} photos per message. Send these, then add more.` : "");
+        ta.focus();
+      });
+      $("#attThumbs").addEventListener("click", (e) => { const x = e.target.closest("[data-rm]"); if (!x) return; att.splice(+x.dataset.rm, 1); drawAtt(); });
+      const sendNow = (v) => { db.send(c.id, v, att.slice()); route(); $("#msgText")?.focus(); };
+      form.addEventListener("submit", (e) => {
+        e.preventDefault(); const v = ta.value.trim(); if (!v && !att.length) { ta.focus(); return; }
+        const risk = v && sensitive(v);
+        if (risk && alertBox.hidden) {
+          $("#msgAlertText").textContent = `This message mentions ${risk}. Never share one here: nobody you trade with needs it, and we never ask for it. If someone asked you for it, it's a scam: stop trading with them.`;
+          alertBox.hidden = false; alertBox.querySelector("[data-alert=edit]").focus(); return;
+        }
+        sendNow(v);
+      });
+      ta.addEventListener("input", () => { alertBox.hidden = true; });
+      alertBox.addEventListener("click", (e) => {
+        const act = e.target.closest("[data-alert]")?.dataset.alert; if (!act) return;
+        if (act === "edit") { alertBox.hidden = true; ta.focus(); }
+        if (act === "send") { const v = ta.value.trim(); if (v || att.length) sendNow(v); }
+      });
       if (matchMedia("(min-width: 761px)").matches) ta.focus({ preventScroll: true });
+      // Images decode after render: keep the newest message in view.
+      $$("#bubbles img").forEach((img) => { if (!img.complete) img.addEventListener("load", () => { b.scrollTop = b.scrollHeight; }, { once: true }); });
+      // Full-size photo viewer
+      const viewer = $("#viewer"); let opener = null;
+      const closeViewer = () => { if (viewer.open) viewer.close(); };
+      b.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-view]"); if (!btn) return;
+        const [mi, pi] = btn.dataset.view.split(":").map(Number);
+        $("#viewerImg").src = c.messages[mi].photos[pi]; $("#viewerImg").alt = btn.getAttribute("aria-label").replace(/^Open /, "");
+        opener = btn;
+        if (viewer.showModal) viewer.showModal(); else window.open(c.messages[mi].photos[pi]);
+      });
+      $("#viewerX").addEventListener("click", closeViewer);
+      viewer.addEventListener("click", (e) => { if (e.target === viewer) closeViewer(); });
+      viewer.addEventListener("close", () => opener?.focus());
     }
   }
 
@@ -376,7 +466,7 @@
       if (!d.title.trim()) miss.push("a title"); if (!d.brand.trim()) miss.push("a brand (or 'Any')"); if (!d.body.trim()) miss.push("some details");
       if (k !== "exchange" && !(Number(d.price) > 0)) miss.push(k === "wanted" ? "a budget" : "a price");
       if (k === "exchange" && !d.exchangeFor.trim()) miss.push("what you'd swap for");
-      if (miss.length) { $("#formErr").textContent = "Please add " + (miss.length > 1 ? miss.slice(0, -1).join(", ") + " and " + miss.at(-1) : miss[0]) + "."; f.querySelector(":invalid, input[name=title]")?.focus(); return; }
+      if (miss.length) { $("#formErr").textContent = "Please add " + (miss.length > 1 ? miss.slice(0, -1).join(", ") + " and " + miss.slice(-1)[0] : miss[0]) + "."; f.querySelector(":invalid, input[name=title]")?.focus(); return; }
       const icons = { shelter: "tent", packs: "pack", footwear: "shoe", clothing: "jacket", climbing: "draw", cooking: "stove", sleep: "bag", lights: "lamp", other: "other" };
       const id = db.addListing({ kind: k, title: d.title.trim(), brand: d.brand.trim(), cat: d.cat, cond: d.cond, province: d.province,
         price: k === "exchange" ? 0 : Number(d.price), exchangeFor: d.exchangeFor?.trim(), body: d.body.trim(), photos, icon: icons[d.cat] });
@@ -423,6 +513,7 @@
         <h1 id="sTitle">Trading safely</h1>
         <ol class="rules">
           <li><b>Keep talk in Messages</b> until you trust the other person. You don't need to share your phone number or LINE.</li>
+          <li><b>Never send passwords, OTP codes or card details</b> in messages, not even to "confirm" a payment. OutdoorMarketplace will never ask for them. Anyone who does is trying to scam you.</li>
           <li><b>Meet in public</b>, like a climbing gym, a mall or a busy café, and check the item before paying.</li>
           <li><b>For shipping</b>, use tracked post and ask for photos of the actual item with today's date written on paper.</li>
           <li><b>Never pay a deposit</b> to someone who pushes you to hurry or wants payment outside Thailand.</li>
@@ -467,27 +558,6 @@
     if (a.dataset.act === "sold") { db.markSold(a.dataset.id); route(); $(".stamp-big")?.classList.add("press"); toast("Entry closed. Thanks for keeping the register tidy."); }
     if (a.dataset.act === "reset-demo") { if (confirm("Reset the demo? Your posts and messages in this browser will be cleared.")) { db.reset(); location.hash = "#/market"; route(); toast("Demo reset."); } }
   });
-
-  /* ---------- Theme switch ---------- */
-  const themeBtn = $("#themeBtn");
-  const themeMeta = document.querySelector('meta[name="theme-color"]');
-  const systemDark = matchMedia("(prefers-color-scheme: dark)");
-  function applyTheme(theme) {
-    document.documentElement.dataset.theme = theme;
-    const dark = theme === "dark";
-    themeBtn.setAttribute("aria-pressed", String(dark));
-    themeBtn.title = dark ? "Light mode" : "Dark mode";
-    themeMeta.content = dark ? "#273220" : "#3d4a2e";
-  }
-  function savedTheme() { try { return localStorage.getItem("om-theme"); } catch (e) { return null; } }
-  applyTheme(document.documentElement.dataset.theme || "light");
-  themeBtn.addEventListener("click", () => {
-    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    try { localStorage.setItem("om-theme", next); } catch (e) {}
-    applyTheme(next);
-  });
-  // Follow the system until the visitor picks a theme themselves.
-  systemDark.addEventListener("change", (e) => { if (!savedTheme()) applyTheme(e.matches ? "dark" : "light"); });
 
   renderUnread();
   route();

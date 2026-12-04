@@ -24,7 +24,7 @@ All text pairs meet WCAG AA (4.5:1).
 
 The same book read by headlamp. Tokens are swapped on `:root[data-theme="dark"]`, and every colour in `app.css` goes through a token, so components don't change. There's no pure black or white: the page is `#19202a` and ink is `#dde4ec` (about 13:1). Stamp inks are lifted (sell `#bfa2ec`, wanted `#f08a80`, exchange `#86b6f0`, sold `#a8a3b4`), and text on filled accents turns dark (`--on-accent`). All pairs pass AA.
 
-The theme is picked in a small `<head>` script before first paint: the saved choice (`localStorage["om-theme"]`) wins, then `prefers-color-scheme`. The header button flips it.
+The theme lives in `theme.js`, loaded in `<head>` on its own (plain ES5) so it runs before first paint and keeps working even if `app.js` fails. It picks the theme: the saved choice (`localStorage["om-theme"]`) wins, then `prefers-color-scheme`. The header button flips it.
 
 ## Type
 

@@ -10,7 +10,7 @@ A web board and gear register for outdoor people in Thailand. Talk about brands,
 - **Entry page** (`#/item/:id`): condition, location and details, a button to message the poster, and the board threads about the same brand.
 - **Post an entry** (`#/post`): sell, wanted or exchange. Up to 4 photos are resized in the browser.
 - **Board** (`#/board`): threads by topic (Brands, Gear talk, Trips & places, Trade tips) and by brand, with replies.
-- **Messages** (`#/messages`): private conversations tied to a listing. In the demo, the other person sends an automatic reply that's labelled as one.
+- **Messages** (`#/messages`): private conversations tied to a listing. You can send up to 4 photos per message (resized in the browser), and tapping one opens it full size. A notice and a check before sending warn against sharing passwords, OTP codes or card details. In the demo, the other person sends an automatic reply that's labelled as one.
 - **Trading safely** (`#/safety`): trade tips.
 - **Light and dark themes**: the site follows your device setting. The moon/sun button in the header switches between them, and your choice is remembered.
 
@@ -32,6 +32,7 @@ You can also open `index.html` directly in a browser.
 | `index.html` | Shell: cover bar, icon sprite, demo note |
 | `app.css` | The trail-register look: ledger paper, margin line, rubber stamps |
 | `app.js` | Hash router, views and the `db` data layer |
+| `theme.js` | Light/dark switch, loaded first and independent of the app |
 | `data.js` | Demo seed data (all samples) |
 | `fonts/` | Sarabun (Latin and Thai), self-hosted |
 | `PRODUCT.md`, `DESIGN.md` | Product and design context |
