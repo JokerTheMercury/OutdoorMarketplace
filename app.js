@@ -468,6 +468,27 @@
     if (a.dataset.act === "reset-demo") { if (confirm("Reset the demo? Your posts and messages in this browser will be cleared.")) { db.reset(); location.hash = "#/market"; route(); toast("Demo reset."); } }
   });
 
+  /* ---------- Theme switch ---------- */
+  const themeBtn = $("#themeBtn");
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  const systemDark = matchMedia("(prefers-color-scheme: dark)");
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    const dark = theme === "dark";
+    themeBtn.setAttribute("aria-pressed", String(dark));
+    themeBtn.title = dark ? "Light mode" : "Dark mode";
+    themeMeta.content = dark ? "#273220" : "#3d4a2e";
+  }
+  function savedTheme() { try { return localStorage.getItem("om-theme"); } catch (e) { return null; } }
+  applyTheme(document.documentElement.dataset.theme || "light");
+  themeBtn.addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    try { localStorage.setItem("om-theme", next); } catch (e) {}
+    applyTheme(next);
+  });
+  // Follow the system until the visitor picks a theme themselves.
+  systemDark.addEventListener("change", (e) => { if (!savedTheme()) applyTheme(e.matches ? "dark" : "light"); });
+
   renderUnread();
   route();
 })();

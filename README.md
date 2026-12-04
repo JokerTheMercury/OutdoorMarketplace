@@ -12,6 +12,7 @@ A web board and gear register for outdoor people in Thailand. Talk about brands,
 - **Board** (`#/board`): threads by topic (Brands, Gear talk, Trips & places, Trade tips) and by brand, with replies.
 - **Messages** (`#/messages`): private conversations tied to a listing. In the demo, the other person sends an automatic reply that's labelled as one.
 - **Trading safely** (`#/safety`): trade tips.
+- **Light and dark themes**: the site follows your device setting. The moon/sun button in the header switches between them, and your choice is remembered.
 
 ## Run it
 
