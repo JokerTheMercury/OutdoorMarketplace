@@ -276,6 +276,18 @@
   /* =====================================================================
      Messages
      ===================================================================== */
+  // Spots what a scammer asks for. A nudge, not a filter: the person can still send.
+  function luhn(d) { let sum = 0; for (let i = 0; i < d.length; i++) { let n = +d[d.length - 1 - i]; if (i % 2) { n *= 2; if (n > 9) n -= 9; } sum += n; } return sum % 10 === 0; }
+  function sensitive(text) {
+    const runs = text.match(/\d[\d -]{11,22}\d/g) || [];
+    if (runs.some((r) => { const d = r.replace(/\D/g, ""); return d.length >= 13 && d.length <= 19 && luhn(d); })) return "a card number";
+    if (/\b(cvv|cvc|security code)\b|\bexp(iry|iration)?\b[^\n]{0,12}\d{2}\s*\/\s*\d{2}/i.test(text)) return "card details";
+    if (/\b(otp|one[- ]time (code|password)|verification code)\b|รหัส\s*otp|รหัสยืนยัน/i.test(text)) return "a one-time code";
+    if (/\b(password|passcode)\b|รหัสผ่าน/i.test(text)) return "a password";
+    if (/\bpin\b(\s*code)?\s*(is|:|=)?\s*\d{4,6}\b|รหัส\s*pin/i.test(text)) return "a PIN";
+    return null;
+  }
+
   function messagesView(cid) {
     const list = [...st.conversations].filter((c) => c.messages.length || c.id === cid).sort((a, b) => (b.messages.slice(-1)[0]?.at || 0) - (a.messages.slice(-1)[0]?.at || 0));
     const c = cid ? db.convo(cid) : null;
@@ -303,9 +315,21 @@
                 ${c.messages.length ? c.messages.map((m) => `<li class="bub${m.from === S.me.id ? " me" : ""}"><p>${esc(m.body)}</p><span>${ago(m.at)}${m.auto ? " · automatic demo reply" : ""}</span></li>`).join("")
                   : `<li class="hint">Say hi and ask about the item. Agree on price, meet-up or shipping here.</li>`}
               </ol>
+              <div class="msg-warn" id="msgWarn">
+                ${ico("shield")}
+                <p><b>Never send passwords, OTP codes or card details here.</b> We will never ask for them, and nobody you trade with needs them. <a href="#/safety">Trading safely</a>
+                <span lang="th">ห้ามส่งรหัสผ่าน รหัส OTP หรือข้อมูลบัตรเครดิตทางข้อความ</span></p>
+              </div>
+              <div class="msg-alert" id="msgAlert" role="alert" hidden>
+                <p id="msgAlertText"></p>
+                <div class="msg-alert-acts">
+                  <button type="button" class="btn btn-ghost" data-alert="edit">Edit message</button>
+                  <button type="button" class="link-btn" data-alert="send">Send anyway</button>
+                </div>
+              </div>
               <form class="composer" id="composer">
                 <label class="visually-hidden" for="msgText">Message</label>
-                <textarea id="msgText" rows="1" maxlength="1000" placeholder="Write a message" required></textarea>
+                <textarea id="msgText" rows="1" maxlength="1000" placeholder="Write a message" aria-describedby="msgWarn" required></textarea>
                 <button type="submit" class="btn btn-stamp" aria-label="Send">${ico("send")}<span>Send</span></button>
               </form>`
             : `<div class="cv-empty"><p>Pick a conversation.</p></div>`}
@@ -316,7 +340,23 @@
       const b = $("#bubbles"); b.scrollTop = b.scrollHeight;
       const ta = $("#msgText");
       ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#composer").requestSubmit(); } });
-      $("#composer").addEventListener("submit", (e) => { e.preventDefault(); const v = ta.value.trim(); if (!v) return; db.send(c.id, v); route(); $("#msgText")?.focus(); });
+      const alertBox = $("#msgAlert");
+      const sendNow = (v) => { db.send(c.id, v); route(); $("#msgText")?.focus(); };
+      $("#composer").addEventListener("submit", (e) => {
+        e.preventDefault(); const v = ta.value.trim(); if (!v) return;
+        const risk = sensitive(v);
+        if (risk && alertBox.hidden) {
+          $("#msgAlertText").textContent = `This message mentions ${risk}. Never share one here: nobody you trade with needs it, and we never ask for it. If someone asked you for it, it's a scam: stop trading with them.`;
+          alertBox.hidden = false; alertBox.querySelector("[data-alert=edit]").focus(); return;
+        }
+        sendNow(v);
+      });
+      ta.addEventListener("input", () => { alertBox.hidden = true; });
+      alertBox.addEventListener("click", (e) => {
+        const act = e.target.closest("[data-alert]")?.dataset.alert; if (!act) return;
+        if (act === "edit") { alertBox.hidden = true; ta.focus(); }
+        if (act === "send") { const v = ta.value.trim(); if (v) sendNow(v); }
+      });
       if (matchMedia("(min-width: 761px)").matches) ta.focus({ preventScroll: true });
     }
   }
@@ -423,6 +463,7 @@
         <h1 id="sTitle">Trading safely</h1>
         <ol class="rules">
           <li><b>Keep talk in Messages</b> until you trust the other person. You don't need to share your phone number or LINE.</li>
+          <li><b>Never send passwords, OTP codes or card details</b> in messages, not even to "confirm" a payment. OutdoorMarketplace will never ask for them. Anyone who does is trying to scam you.</li>
           <li><b>Meet in public</b>, like a climbing gym, a mall or a busy café, and check the item before paying.</li>
           <li><b>For shipping</b>, use tracked post and ask for photos of the actual item with today's date written on paper.</li>
           <li><b>Never pay a deposit</b> to someone who pushes you to hurry or wants payment outside Thailand.</li>
