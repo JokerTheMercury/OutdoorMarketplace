@@ -269,7 +269,7 @@
       </article>`, t.title);
     $("#replyForm").addEventListener("submit", (e) => {
       e.preventDefault(); const v = $("#replyText").value.trim(); if (!v) return;
-      db.reply(id, v); route(); toast("Reply posted."); requestAnimationFrame(() => $$(".post").at(-1)?.scrollIntoView({ block: "center", behavior: reduce() ? "auto" : "smooth" }));
+      db.reply(id, v); route(); toast("Reply posted."); requestAnimationFrame(() => $$(".post").slice(-1)[0]?.scrollIntoView({ block: "center", behavior: reduce() ? "auto" : "smooth" }));
     });
   }
 
@@ -277,7 +277,7 @@
      Messages
      ===================================================================== */
   function messagesView(cid) {
-    const list = [...st.conversations].filter((c) => c.messages.length || c.id === cid).sort((a, b) => (b.messages.at(-1)?.at || 0) - (a.messages.at(-1)?.at || 0));
+    const list = [...st.conversations].filter((c) => c.messages.length || c.id === cid).sort((a, b) => (b.messages.slice(-1)[0]?.at || 0) - (a.messages.slice(-1)[0]?.at || 0));
     const c = cid ? db.convo(cid) : null;
     if (c) { c.read = true; save(); renderUnread(); }
     const l = c && db.listing(c.listing);
@@ -289,7 +289,7 @@
             ${list.length ? list.map((x) => { const xl = db.listing(x.listing); return `
               <a class="convo${x.id === cid ? " on" : ""}${x.read ? "" : " unread"}" href="#/messages/${x.id}" ${x.id === cid ? 'aria-current="page"' : ""}>
                 <b>${esc(user(x.with).name)}</b><span>${esc(xl ? xl.title : "Listing")}</span>
-                <span class="muted c-prev">${x.messages.length ? esc(x.messages.at(-1).body) : "No messages yet"}</span>
+                <span class="muted c-prev">${x.messages.length ? esc(x.messages.slice(-1)[0].body) : "No messages yet"}</span>
               </a>`; }).join("") : `<p class="muted pad">No conversations yet. Open an entry in the register and message the poster.</p>`}
           </nav>
           <div class="convo-pane">
@@ -376,7 +376,7 @@
       if (!d.title.trim()) miss.push("a title"); if (!d.brand.trim()) miss.push("a brand (or 'Any')"); if (!d.body.trim()) miss.push("some details");
       if (k !== "exchange" && !(Number(d.price) > 0)) miss.push(k === "wanted" ? "a budget" : "a price");
       if (k === "exchange" && !d.exchangeFor.trim()) miss.push("what you'd swap for");
-      if (miss.length) { $("#formErr").textContent = "Please add " + (miss.length > 1 ? miss.slice(0, -1).join(", ") + " and " + miss.at(-1) : miss[0]) + "."; f.querySelector(":invalid, input[name=title]")?.focus(); return; }
+      if (miss.length) { $("#formErr").textContent = "Please add " + (miss.length > 1 ? miss.slice(0, -1).join(", ") + " and " + miss.slice(-1)[0] : miss[0]) + "."; f.querySelector(":invalid, input[name=title]")?.focus(); return; }
       const icons = { shelter: "tent", packs: "pack", footwear: "shoe", clothing: "jacket", climbing: "draw", cooking: "stove", sleep: "bag", lights: "lamp", other: "other" };
       const id = db.addListing({ kind: k, title: d.title.trim(), brand: d.brand.trim(), cat: d.cat, cond: d.cond, province: d.province,
         price: k === "exchange" ? 0 : Number(d.price), exchangeFor: d.exchangeFor?.trim(), body: d.body.trim(), photos, icon: icons[d.cat] });
@@ -467,27 +467,6 @@
     if (a.dataset.act === "sold") { db.markSold(a.dataset.id); route(); $(".stamp-big")?.classList.add("press"); toast("Entry closed. Thanks for keeping the register tidy."); }
     if (a.dataset.act === "reset-demo") { if (confirm("Reset the demo? Your posts and messages in this browser will be cleared.")) { db.reset(); location.hash = "#/market"; route(); toast("Demo reset."); } }
   });
-
-  /* ---------- Theme switch ---------- */
-  const themeBtn = $("#themeBtn");
-  const themeMeta = document.querySelector('meta[name="theme-color"]');
-  const systemDark = matchMedia("(prefers-color-scheme: dark)");
-  function applyTheme(theme) {
-    document.documentElement.dataset.theme = theme;
-    const dark = theme === "dark";
-    themeBtn.setAttribute("aria-pressed", String(dark));
-    themeBtn.title = dark ? "Light mode" : "Dark mode";
-    themeMeta.content = dark ? "#273220" : "#3d4a2e";
-  }
-  function savedTheme() { try { return localStorage.getItem("om-theme"); } catch (e) { return null; } }
-  applyTheme(document.documentElement.dataset.theme || "light");
-  themeBtn.addEventListener("click", () => {
-    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    try { localStorage.setItem("om-theme", next); } catch (e) {}
-    applyTheme(next);
-  });
-  // Follow the system until the visitor picks a theme themselves.
-  systemDark.addEventListener("change", (e) => { if (!savedTheme()) applyTheme(e.matches ? "dark" : "light"); });
 
   renderUnread();
   route();
