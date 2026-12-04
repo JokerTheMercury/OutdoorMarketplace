@@ -32,6 +32,7 @@ You can also open `index.html` directly in a browser.
 | `index.html` | Shell: cover bar, icon sprite, demo note |
 | `app.css` | The trail-register look: ledger paper, margin line, rubber stamps |
 | `app.js` | Hash router, views and the `db` data layer |
+| `theme.js` | Light/dark switch, loaded first and independent of the app |
 | `data.js` | Demo seed data (all samples) |
 | `fonts/` | Sarabun (Latin and Thai), self-hosted |
 | `PRODUCT.md`, `DESIGN.md` | Product and design context |
