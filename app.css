@@ -118,6 +118,13 @@ img { display: block; max-width: 100%; }
 .cover-nav a { position: relative; display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.55rem 0.8rem; border-radius: 3px; color: var(--canvas-ink); text-decoration: none; font-weight: 600; }
 .cover-nav a:hover { background: rgba(255, 255, 255, 0.08); }
 .cover-nav a[aria-current] { background: var(--page); color: var(--ink); }
+.theme-btn { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; flex: none; padding: 0; border: 1.5px solid rgba(255, 255, 255, 0.28); border-radius: 3px; background: transparent; color: var(--canvas-ink); cursor: pointer; transition: background-color 0.2s var(--ease); }
+.theme-btn:hover { background: rgba(255, 255, 255, 0.1); }
+.theme-btn .ico { width: 1.3rem; height: 1.3rem; grid-area: 1 / 1; transition: opacity 0.25s var(--ease), transform 0.35s var(--ease); }
+.theme-btn .ico-sun { opacity: 0; transform: rotate(-60deg) scale(0.6); }
+.theme-btn[aria-pressed="true"] .ico-moon { opacity: 0; transform: rotate(60deg) scale(0.6); }
+.theme-btn[aria-pressed="true"] .ico-sun { opacity: 1; transform: none; }
+.cover :focus-visible { outline-color: var(--canvas-ink); }
 .badge { min-width: 1.35rem; padding: 0 0.35rem; border-radius: 999px; background: var(--margin); color: var(--on-accent); font-size: 0.8125rem; text-align: center; line-height: 1.35rem; }
 
 /* ---------------- Buttons ---------------- */
@@ -343,6 +350,7 @@ textarea { min-height: 7rem; resize: vertical; line-height: 1.5; }
   .cover-nav { order: 3; width: 100%; justify-content: space-between; }
   .cover-nav a { flex: 1; justify-content: center; padding: 0.5rem; }
   .cover .btn-stamp { min-height: 2.4rem; padding: 0 0.8rem; }
+  .theme-btn { width: 2.4rem; height: 2.4rem; }
   .demo-note { justify-content: space-between; font-size: 0.875rem; }
   .page { padding-top: 1.25rem; }
   .lg-head { display: none; }
