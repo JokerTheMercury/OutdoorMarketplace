@@ -5,7 +5,7 @@ The site runs in **demo mode** until `config.js` has your Supabase settings. The
 - real accounts (sign in with an email link or code)
 - listings, threads and replies everyone can see
 - private messages with photos, which update without reloading
-- reports
+- reports, and a **Manage** page for you to handle them
 
 It takes about 20 minutes. You need a free [Supabase](https://supabase.com) account and this GitHub repo.
 
@@ -81,10 +81,46 @@ Open the site:
 
 From a second browser or phone, sign in as someone else, open the entry and send a message. The first browser should show it straight away.
 
+## 7. Make yourself a manager
+
+Managers get a **Manage** link in the top bar. Nobody is a manager at first, and the site can't make the first one, so you do it once by hand:
+
+1. Sign in on the site with your own email and choose a name.
+2. In Supabase, open **SQL Editor → New query**, paste this with your email, and **Run**:
+
+   ```sql
+   insert into public.admins (user_id)
+   select id from auth.users where email = 'you@example.com';
+   ```
+
+3. Reload the site. **Manage** appears next to Messages.
+
+Add more managers from **Manage → Managers**, by email. They must have signed in once first.
+
+Optional: put an email address in `contactEmail` in `config.js`. Suspended people see it and can write to you if they think it was a mistake.
+
 ## Running the site
 
-- **Reports:** see them in Supabase under **Table Editor → reports**. To remove a listing, thread or reply, delete its row in the Table Editor. Its conversations and messages are deleted with it.
-- **Banning someone:** go to **Authentication → Users**, find them and **Delete user**. Their profile, posts and messages go too.
+The **Manage** page (`#/manage`) is where you run things day to day:
+
+- **Overview:** open reports, people, entries, board posts and messages, with this week's numbers.
+- **Reports:** several reports about the same thing are grouped together. For each one you can:
+  - remove the entry, thread or reply
+  - suspend the person
+  - mark it handled, or dismiss it
+
+  Reports about a conversation let you read that conversation, and only that one. Managers can never read a conversation nobody reported.
+- **People:** everyone who signed up, with their email, when they joined and were last seen, and how much they've posted. You can suspend or restore anyone from here.
+  - A suspended person can still sign in and read. They can't post, reply, message or report, and they see your reason.
+  - You can also remove everything they posted.
+- **Log:** every removal, suspension and report decision, and which manager did it.
+- **Managers:** add or remove managers. The site always keeps at least one.
+
+Managers also get a **Remove as manager** button on every entry, and **Remove** on every thread and reply.
+
+Other jobs, in the Supabase dashboard:
+
+- **Deleting an account completely** (for example, when someone asks you to): go to **Authentication → Users**, find them and **Delete user**. Their profile, posts and messages are deleted too.
 - **Free tier limits:**
   - 500 MB database and 1 GB file storage. Photos are shrunk to about 100–200 KB each.
   - A free project **pauses after a week with no visitors**. Open the dashboard to wake it, or move to the Pro plan once people rely on it.
@@ -105,7 +141,12 @@ Point `config.js` at `http://127.0.0.1:54321` with the local anon key that `npx 
 
 ### Security test
 
-[`tests/security.test.mjs`](tests/security.test.mjs) signs in three test users and a logged-out visitor. Each one tries what they shouldn't be able to do: read other people's messages, edit other people's posts, post as someone else, open private photos, and so on. Run it after any change to the schema:
+[`tests/security.test.mjs`](tests/security.test.mjs) signs in four test users and a logged-out visitor. Each one tries what they shouldn't be able to do:
+- read other people's messages, or open their private photos
+- edit other people's posts, or post as someone else
+- use the manager tools without being a manager
+- read a conversation that wasn't reported, even as a manager
+- post while suspended Run it after any change to the schema:
 
 ```sh
 npm install @supabase/supabase-js

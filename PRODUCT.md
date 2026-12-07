@@ -40,9 +40,10 @@ People browse listings by category and condition, post a listing with photos, pr
 
 - Live mode has real accounts: a public name and province, and the email is never shown.
   - Listings, threads and replies are public. Messages and message photos are private to the two people in the conversation.
-  - Reports go to a table only the owner reads, and moderation happens in the Supabase dashboard.
+  - Managers run the site from the Manage page: reports, removals, suspensions, a log of actions, and the list of managers.
+  - Managers can read a private conversation only once someone in it reports it.
 - Demo mode: a sample user is "logged in", and sample content is labelled as samples.
-- Not built yet: editing listings, blocking users, a moderator screen, paging past 500 items.
+- Not built yet: editing listings, users blocking each other, paging past 500 items.
 - Undecided: fees or ads.
 
 ## Brand Commitments
