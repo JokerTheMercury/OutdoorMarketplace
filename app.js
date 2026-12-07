@@ -43,9 +43,22 @@
     return {
       listings: S.listings.map((l, i) => ({ ...l, no: S.listings.length - i, at: now - l.daysAgo * DAY - i * 3600e3, photos: [] })),
       threads: S.threads.map((t, i) => ({ ...t, no: S.threads.length - i, at: now - t.daysAgo * DAY - i * 3600e3,
-        replies: t.replies.map((r, j) => ({ ...r, at: now - r.daysAgo * DAY + j * 600e3 })) })),
+        replies: t.replies.map((r, j) => ({ ...r, id: t.id + "-r" + j, at: now - r.daysAgo * DAY + j * 600e3 })) })),
       conversations: S.conversations.map((c) => ({ ...c, read: true, messages: c.messages.map((m, j) => ({ ...m, at: now - m.daysAgo * DAY + j * 900e3 })) })),
-      seq: { L: 100, T: 100, C: 100 }
+      seq: { L: 100, T: 100, C: 100 },
+      ...seedModeration(now)
+    };
+  }
+  // Demo: a few sample reports so the Manage page has something to show.
+  function seedModeration(now) {
+    return {
+      reports: [
+        { id: 1, type: "listing", target: "L10", reporter: "u-nok", at: now - 5 * 3600e3, status: "open", reason: "Sample report: the seller asked me to pay a deposit by bank transfer before we could meet." },
+        { id: 2, type: "listing", target: "L10", reporter: "u-fah", at: now - 2 * 3600e3, status: "open", reason: "Sample report: I've seen these exact photos in an old Facebook post." },
+        { id: 3, type: "reply", target: "T2-r0", reporter: "u-arm", at: now - 9 * 3600e3, status: "open", reason: "Sample report: I think this is wrong, many people do buy used harnesses." },
+        { id: 4, type: "thread", target: "T5", reporter: "u-tee", at: now - 3 * DAY, status: "dismissed", handledAt: now - 2 * DAY, note: "Not a duplicate", reason: "Sample report: duplicate of an older thread." }
+      ],
+      bans: {}, modlog: [], managers: [{ id: S.me.id, at: now - 30 * DAY }], rseq: 10
     };
   }
   const save = () => { if (LIVE) return; try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { toast("Browser storage is full. Try smaller photos."); } };
@@ -67,7 +80,7 @@
       const id = "T" + ++st.seq.T; const no = Math.max(0, ...st.threads.map((t) => t.no)) + 1;
       st.threads.unshift({ ...d, id, no, at: Date.now(), author: myId(), replies: [] }); save(); return id;
     },
-    async reply(id, body) { read.thread(id).replies.push({ author: myId(), body, at: Date.now() }); save(); },
+    async reply(id, body) { read.thread(id).replies.push({ id: id + "-r" + Date.now(), author: myId(), body, at: Date.now() }); save(); },
     async startConvo(listingId) {
       let c = st.conversations.find((x) => x.listing === listingId);
       if (!c) { const l = read.listing(listingId); c = { id: "C" + ++st.seq.C, listing: listingId, with: l.seller, messages: [], read: true }; st.conversations.unshift(c); save(); }
@@ -84,7 +97,7 @@
       }
     },
     async markRead(cid) { const c = read.convo(cid); if (c && !c.read) { c.read = true; save(); } },
-    async report() { /* nothing is sent in the demo */ },
+    async report(type, id, reason) { st.reports.unshift({ id: ++st.rseq, type, target: String(id), reporter: myId(), at: Date.now(), status: "open", reason }); save(); },
     reset() { localStorage.removeItem(KEY); st = seedState(); }
   };
 
@@ -139,7 +152,9 @@
   }
   async function loadConvos() {
     if (!me) { st.conversations = []; return; }
-    const { data: rows, error } = await sb.from("conversations").select("*").order("last_message_at", { ascending: false, nullsFirst: false }); fail(error);
+    // Managers can also read reported conversations; those don't belong in their inbox.
+    const { data: rows, error } = await sb.from("conversations").select("*").or(`buyer.eq.${me.id},seller.eq.${me.id}`)
+      .order("last_message_at", { ascending: false, nullsFirst: false }); fail(error);
     const convos = rows.map(mapConvo);
     if (convos.length) {
       const { data: msgs, error: e2 } = await sb.from("messages").select("*").in("conversation_id", rows.map((r) => r.id)).order("created_at"); fail(e2);
@@ -245,6 +260,148 @@
   };
   const db = LIVE ? liveDb : demoDb;
 
+  /* ---------- Managers (the Manage page) ---------- */
+  // admin: may use #/manage. banned: suspended, can read but not post.
+  const mod = { admin: false, banned: false, reason: "", open: 0 };
+  const typeLabel = { listing: "Entry", thread: "Thread", reply: "Reply", conversation: "Conversation" };
+
+  // Take something off this page's copy of the data once it's removed.
+  function dropLocal(type, id) {
+    id = String(id);
+    if (type === "listing") { st.listings = st.listings.filter((l) => l.id !== id); st.conversations = st.conversations.filter((c) => c.listing !== id); }
+    if (type === "thread") st.threads = st.threads.filter((t) => t.id !== id);
+    if (type === "reply") st.threads.forEach((t) => { t.replies = t.replies.filter((x) => String(x.id) !== id); });
+  }
+  const findReply = (id) => { for (const t of st.threads) { const x = t.replies.find((y) => String(y.id) === String(id)); if (x) return [x, t]; } return [null, null]; };
+  const sumListing = (l) => l && { title: l.title, owner: l.seller, href: "#/item/" + l.id, photo: (l.photos || [])[0] || "", body: l.body,
+    sub: `${kindLabel[l.kind]} · ${l.kind === "exchange" ? "swap" : baht(l.price)} · ${l.province}${l.sold ? " · closed" : ""}` };
+  const sumThread = (t) => t && { title: t.title, owner: t.author, href: "#/thread/" + t.id, body: t.body, sub: S.boardTopics[t.topic] + (t.brand ? " · " + t.brand : "") };
+  const sumReply = (x, t) => x && { title: t ? `Reply in “${t.title}”` : "Reply", owner: x.author, href: t ? "#/thread/" + t.id : "", body: x.body };
+  const sumConvo = (l, people, messages) => ({ title: l ? `About “${l.title}”` : "About an entry", href: l ? "#/item/" + l.id : "", people, messages });
+
+  const liveAdmin = {
+    async whoami() {
+      const { data, error } = await sb.rpc("whoami"); fail(error);
+      Object.assign(mod, { admin: !!data.admin, banned: !!data.banned, reason: data.reason || "" });
+      if (mod.admin) await this.countOpen();
+    },
+    async countOpen() { const { count, error } = await sb.from("reports").select("id", { count: "exact", head: true }).eq("status", "open"); fail(error); mod.open = count || 0; },
+    async overview() { const { data, error } = await sb.rpc("admin_overview"); fail(error); mod.open = data.reports_open; return data; },
+    async reports(status) {
+      const { data, error } = await sb.from("reports").select("*").eq("status", status).order("created_at", { ascending: false }).limit(300); fail(error);
+      await loadProfiles(data.map((x) => x.reporter));
+      return data.map((x) => ({ id: x.id, type: x.target_type, target: String(x.target_id), reason: x.reason, reporter: x.reporter, at: Date.parse(x.created_at),
+        status: x.status, note: x.note || "", handledAt: x.handled_at ? Date.parse(x.handled_at) : 0 }));
+    },
+    async target(type, id) {
+      if (type === "listing") { if (!read.listing(id)) await fetchListing(id); return sumListing(read.listing(id)); }
+      if (type === "thread") { if (!read.thread(id)) await fetchThread(id); return sumThread(read.thread(id)); }
+      if (type === "reply") {
+        const { data, error } = await sb.from("replies").select("*").eq("id", id).maybeSingle(); fail(error); if (!data) return null;
+        const tid = String(data.thread_id); if (!read.thread(tid)) await fetchThread(tid);
+        await loadProfiles([data.author]); return sumReply(mapReply(data), read.thread(tid));
+      }
+      const { data: c, error } = await sb.from("conversations").select("*").eq("id", id).maybeSingle(); fail(error); if (!c) return null;
+      const { data: msgs, error: e2 } = await sb.from("messages").select("*").eq("conversation_id", id).order("created_at"); fail(e2);
+      if (!read.listing(String(c.listing_id))) await fetchListing(String(c.listing_id));
+      await loadProfiles([c.buyer, c.seller]);
+      const messages = msgs.map(mapMsg); await ensureMsgPhotos({ messages }).catch((err) => console.warn(err));
+      return sumConvo(read.listing(String(c.listing_id)), [c.buyer, c.seller], messages);
+    },
+    async resolve(ids, status, note) { const { error } = await sb.rpc("admin_resolve", { p_ids: ids.map(Number), p_status: status, p_note: note || null }); fail(error); },
+    async remove(type, id, note) {
+      const { data: photos, error } = await sb.rpc("admin_remove", { p_type: type, p_id: Number(id), p_note: note || null }); fail(error);
+      if (photos && photos.length) sb.storage.from("listing-photos").remove(photos); // best effort
+      dropLocal(type, id);
+    },
+    async people(q) {
+      const { data, error } = await sb.rpc("admin_people", { p_q: q || "" }); fail(error);
+      return data.map((x) => ({ id: x.id, email: x.email, name: x.name, province: x.province, joined: Date.parse(x.joined), lastSeen: x.last_seen ? Date.parse(x.last_seen) : 0,
+        listings: x.listings, posts: x.posts, admin: x.is_admin, banned: !!x.banned_at, reason: x.ban_reason || "" }));
+    },
+    async ban(userId, ban, reason, removePosts) {
+      const { data: photos, error } = await sb.rpc("admin_ban", { p_user: userId, p_ban: ban, p_reason: reason || null, p_remove_posts: !!removePosts }); fail(error);
+      if (photos && photos.length) sb.storage.from("listing-photos").remove(photos);
+      if (removePosts) await loadPublic();
+    },
+    async log() {
+      const { data, error } = await sb.rpc("admin_log", { p_limit: 300 }); fail(error);
+      return data.map((x) => ({ at: Date.parse(x.at), who: x.admin_name, action: x.action, type: x.target_type, detail: x.detail || "" }));
+    },
+    async managers() { const { data, error } = await sb.rpc("admin_managers"); fail(error); return data.map((x) => ({ id: x.user_id, email: x.email, name: x.name, at: Date.parse(x.added_at) })); },
+    async addManager(email) { const { error } = await sb.rpc("admin_add_manager", { p_email: email }); fail(error); },
+    async dropManager(id) { const { error } = await sb.rpc("admin_drop_manager", { p_user: id }); fail(error); }
+  };
+
+  // Demo: the same, on this browser's copy. You're the only manager.
+  const demoEmail = (u) => u.name.split(" ")[0].toLowerCase().replace(/[^a-z]/g, "") + "@example.com";
+  const demoAdmin = {
+    async whoami() { Object.assign(mod, { admin: st.managers.some((m) => m.id === myId()), banned: false, reason: "" }); this.countOpen(); },
+    countOpen() { mod.open = st.reports.filter((x) => x.status === "open").length; },
+    note(action, type, detail) { st.modlog.unshift({ at: Date.now(), who: me.name, action, type, detail }); },
+    async overview() {
+      const week = Date.now() - 7 * DAY, replies = st.threads.flatMap((t) => t.replies), msgs = st.conversations.flatMap((c) => c.messages);
+      this.countOpen();
+      return { people: S.users.length, people_7d: 0, banned: Object.keys(st.bans).length, listings: st.listings.length, listings_open: st.listings.filter((l) => !l.sold).length,
+        listings_7d: st.listings.filter((l) => l.at > week).length, threads: st.threads.length, replies: replies.length,
+        posts_7d: st.threads.filter((t) => t.at > week).length + replies.filter((x) => x.at > week).length,
+        conversations: st.conversations.length, messages_7d: msgs.filter((m) => m.at > week).length, reports_open: mod.open };
+    },
+    async reports(status) { return st.reports.filter((x) => x.status === status).sort((a, b) => b.at - a.at); },
+    async target(type, id) {
+      if (type === "listing") return sumListing(read.listing(id));
+      if (type === "thread") return sumThread(read.thread(id));
+      if (type === "reply") { const [x, t] = findReply(id); return sumReply(x, t); }
+      const c = read.convo(id); return c && sumConvo(read.listing(c.listing), [myId(), c.with], c.messages);
+    },
+    async resolve(ids, status, note) {
+      st.reports.forEach((x) => { if (ids.map(String).includes(String(x.id))) Object.assign(x, { status, note: status === "open" ? "" : note || "", handledAt: status === "open" ? 0 : Date.now() }); });
+      this.note(status === "open" ? "reopen" : status === "done" ? "resolve" : "dismiss", "report", note || `${ids.length} report(s)`); save();
+    },
+    async remove(type, id, note) {
+      const sum = await this.target(type, id); if (!sum) throw new Error("It was already removed");
+      dropLocal(type, id);
+      st.reports.forEach((x) => { if (x.status === "open" && !this.exists(x.type, x.target)) Object.assign(x, { status: "done", note: note || "Removed", handledAt: Date.now() }); });
+      this.note("remove", type, sum.title + (note ? " — " + note : "")); save();
+    },
+    exists(type, id) { return type === "listing" ? !!read.listing(id) : type === "thread" ? !!read.thread(id) : type === "reply" ? !!findReply(id)[0] : !!read.convo(id); },
+    async people(q) {
+      q = (q || "").toLowerCase();
+      return S.users.map((u) => ({ id: u.id, email: demoEmail(u), name: u.name, province: u.province, joined: Date.now() - 40 * DAY, lastSeen: u.id === myId() ? Date.now() : Date.now() - 2 * DAY,
+        listings: st.listings.filter((l) => l.seller === u.id).length, posts: st.threads.filter((t) => t.author === u.id).length + st.threads.flatMap((t) => t.replies).filter((x) => x.author === u.id).length,
+        admin: st.managers.some((m) => m.id === u.id), banned: !!st.bans[u.id], reason: st.bans[u.id]?.reason || "" }))
+        .filter((p) => !q || p.name.toLowerCase().includes(q) || p.email.includes(q));
+    },
+    async ban(userId, ban, reason, removePosts) {
+      if (ban) {
+        if (userId === myId()) throw new Error("You can't suspend yourself");
+        if (st.managers.some((m) => m.id === userId)) throw new Error("Remove them as a manager first");
+        st.bans[userId] = { reason, at: Date.now() };
+        if (removePosts) {
+          st.listings = st.listings.filter((l) => l.seller !== userId); st.threads = st.threads.filter((t) => t.author !== userId);
+          st.threads.forEach((t) => { t.replies = t.replies.filter((x) => x.author !== userId); });
+          st.reports.forEach((x) => { if (x.status === "open" && !this.exists(x.type, x.target)) Object.assign(x, { status: "done", note: "Removed", handledAt: Date.now() }); });
+        }
+        this.note("suspend", "user", `${user(userId).name}: ${reason}${removePosts ? " (posts removed)" : ""}`);
+      } else { delete st.bans[userId]; this.note("restore", "user", user(userId).name); }
+      save();
+    },
+    async log() { return st.modlog; },
+    async managers() { return st.managers.map((m) => { const u = user(m.id); return { id: m.id, name: u.name, email: demoEmail(u), at: m.at }; }); },
+    async addManager(email) {
+      const u = S.users.find((x) => demoEmail(x) === email.trim().toLowerCase());
+      if (!u) throw new Error("No account with that email. Ask them to sign in on the site once, then try again.");
+      if (st.bans[u.id]) throw new Error("That account is suspended");
+      if (!st.managers.some((m) => m.id === u.id)) st.managers.push({ id: u.id, at: Date.now() });
+      this.note("add-manager", "user", email.trim()); save();
+    },
+    async dropManager(id) {
+      if (st.managers.length <= 1) throw new Error("The site needs at least one manager");
+      st.managers = st.managers.filter((m) => m.id !== id); this.note("remove-manager", "user", user(id).name); save();
+    }
+  };
+  const adminDb = LIVE ? liveAdmin : demoAdmin;
+
   function addMessage(c, m) {
     if (!c || c.messages.some((x) => x.id != null && x.id === m.id)) return false;
     c.messages.push(m); c.messages.sort((a, b) => a.at - b.at); return true;
@@ -256,11 +413,13 @@
     authUser = u;
     const { data, error } = await sb.from("profiles").select("id,name,province").eq("id", u.id).maybeSingle(); fail(error);
     me = data || null;
+    await liveAdmin.whoami();
     if (me) { users.set(me.id, me); await loadConvos(); subscribe(); }
     renderAccount(); renderUnread();
   }
   function setSignedOut() {
     authUser = null; me = null; st.conversations = []; signed.clear();
+    Object.assign(mod, { admin: false, banned: false, reason: "", open: 0 });
     if (channel) { sb.removeChannel(channel); channel = null; }
     renderAccount(); renderUnread();
   }
@@ -292,6 +451,8 @@
     const m = String((e && e.message) || e || "");
     if (/fetch|network|Failed to/i.test(m)) return "Couldn't reach the server. Check your connection and try again.";
     if (/rate limit|too many/i.test(m)) return "Too many tries. Wait a minute and try again.";
+    if (/row-level security|suspended/i.test(m) && mod.banned) return "Your account is suspended, so you can't do that. Your account page says why.";
+    if (/row-level security|permission denied|Managers only/i.test(m)) return "You don't have permission to do that.";
     return m || "Something went wrong. Try again.";
   };
 
@@ -324,7 +485,12 @@
     const n = st.conversations.filter((c) => !c.read).length;
     const b = $("#unread"); b.hidden = !n; b.textContent = n; b.setAttribute("aria-label", `${n} unread`);
   }
+  function renderManage() {
+    const a = $("#mgr"); a.hidden = !mod.admin;
+    const b = $("#openReports"); b.hidden = !mod.admin || !mod.open; b.textContent = mod.open; b.setAttribute("aria-label", `${mod.open} open ${mod.open === 1 ? "report" : "reports"}`);
+  }
   function renderAccount() {
+    renderManage();
     const a = $("#acct"); if (!LIVE) return;
     a.hidden = false;
     a.href = authUser ? "#/account" : "#/signin";
@@ -337,8 +503,14 @@
   }
   const here = () => location.hash || "#/market";
 
+  const contact = () => (CFG.contactEmail ? ` Write to <a href="mailto:${esc(CFG.contactEmail)}">${esc(CFG.contactEmail)}</a> if you think this is a mistake.` : "");
+  const suspendedNote = () => `<p class="suspended" role="note">${ico("flag")}<span><b>Your account is suspended.</b> You can still read, but you can't post, reply, message or report.${mod.reason ? ` Reason: ${esc(mod.reason)}.` : ""}${contact()}</span></p>`;
   // Pages that need a signed-in person with a name.
-  function gate(what) {
+  function gate(what, readOnly) {
+    if (LIVE && me && mod.banned && !readOnly) {
+      view(`<section class="page form-page"><div class="sheet gate">${ico("flag")}<h1>You can't ${esc(what)} right now</h1>${suspendedNote()}<a class="btn btn-ghost" href="#/market">Go to the register</a></div></section>`, "Suspended");
+      return true;
+    }
     if (!LIVE || me) return false;
     const next = encodeURIComponent(here());
     view(`
@@ -456,10 +628,12 @@
             <div class="entry-actions">
               ${mine
                 ? (l.sold ? `<p class="muted">You marked this entry as ${doneWord}.</p>` : `<button type="button" class="btn btn-stamp" data-act="sold" data-id="${esc(l.id)}">Mark as ${doneWord}</button>`)
-                : l.sold ? `<p class="muted">This entry is closed.</p>` : `<button type="button" class="btn btn-stamp" data-act="message" data-id="${esc(l.id)}">${ico("mail")}Message ${esc(u.name.split(" ")[0])}</button>`}
+                : l.sold ? `<p class="muted">This entry is closed.</p>` : mod.banned ? `<p class="muted">Your account is suspended, so you can't send messages.</p>`
+                : `<button type="button" class="btn btn-stamp" data-act="message" data-id="${esc(l.id)}">${ico("mail")}Message ${esc(u.name.split(" ")[0])}</button>`}
               <a class="link" href="#/safety">${ico("shield")}Trading safely</a>
               ${mine ? `<button type="button" class="link-btn danger" data-act="delete" data-id="${esc(l.id)}">Delete entry</button>`
                 : `<button type="button" class="link-btn quiet" data-act="report" data-type="listing" data-id="${esc(l.id)}">${ico("flag")}Report</button>`}
+              ${mod.admin && !mine ? `<button type="button" class="link-btn danger" data-act="mod-remove" data-type="listing" data-id="${esc(l.id)}">Remove as manager</button>` : ""}
             </div>
           </div>
         </div>
@@ -536,11 +710,12 @@
           ${[{ author: t.author, body: t.body, at: t.at }, ...t.replies].map((p, i) => `
           <li class="post${p.author === myId() ? " mine" : ""}">
             <div class="post-head"><b>${esc(user(p.author).name)}</b><span class="muted">${esc(user(p.author).province)} · ${ago(p.at)}</span><span class="post-n">#${i + 1}</span>
-              ${p.author !== myId() ? `<button type="button" class="link-btn quiet post-report" data-act="report" data-type="${i ? "reply" : "thread"}" data-id="${esc(i ? p.id : t.id)}" aria-label="Report post ${i + 1}">${ico("flag")}</button>` : ""}</div>
+              ${p.author !== myId() ? `<button type="button" class="link-btn quiet post-report" data-act="report" data-type="${i ? "reply" : "thread"}" data-id="${esc(i ? p.id : t.id)}" aria-label="Report post ${i + 1}">${ico("flag")}</button>` : ""}
+              ${mod.admin && p.author !== myId() ? `<button type="button" class="link-btn danger post-remove" data-act="mod-remove" data-type="${i ? "reply" : "thread"}" data-id="${esc(i ? p.id : t.id)}">${i ? "Remove reply" : "Remove thread"}</button>` : ""}</div>
             <p>${esc(p.body)}</p>
           </li>`).join("")}
         </ol>
-        ${LIVE && !me ? `<p class="reply-gate"><a class="btn btn-ghost" href="#/${authUser ? "welcome" : "signin"}?next=${encodeURIComponent(here())}">${ico("user")}Sign in to reply</a></p>` : `
+        ${mod.banned ? suspendedNote() : LIVE && !me ? `<p class="reply-gate"><a class="btn btn-ghost" href="#/${authUser ? "welcome" : "signin"}?next=${encodeURIComponent(here())}">${ico("user")}Sign in to reply</a></p>` : `
         <form class="reply" id="replyForm">
           <label for="replyText">Add a reply</label>
           <textarea id="replyText" required maxlength="2000" placeholder="Share what you know. Be specific and kind."></textarea>
@@ -617,7 +792,7 @@
   function keepBottomOnLoad(b) { $$("img", b).forEach((img) => { if (!img.complete) img.addEventListener("load", () => { b.scrollTop = b.scrollHeight; }, { once: true }); }); }
 
   function messagesView(cid) {
-    if (gate("read and send messages")) return;
+    if (gate("read and send messages", true)) return;
     const c = cid ? read.convo(cid) : null;
     if (cid && !c) return notFound("That conversation isn't here. It may have been removed with its entry.");
     if (c) db.markRead(c.id).then(renderUnread).catch(() => {});
@@ -648,7 +823,7 @@
                   <button type="button" class="link-btn" data-alert="send">Send anyway</button>
                 </div>
               </div>
-              <div class="att" id="att" hidden><div class="thumbs" id="attThumbs"></div><small id="attNote"></small></div>
+              ${mod.banned ? suspendedNote() : `<div class="att" id="att" hidden><div class="thumbs" id="attThumbs"></div><small id="attNote"></small></div>
               <form class="composer" id="composer">
                 <label class="attach-btn" title="Add photos">
                   <input type="file" id="msgPhotos" accept="image/*" multiple>
@@ -657,7 +832,7 @@
                 <label class="visually-hidden" for="msgText">Message</label>
                 <textarea id="msgText" rows="1" maxlength="1000" placeholder="Write a message" aria-describedby="msgWarn"></textarea>
                 <button type="submit" class="btn btn-stamp" aria-label="Send">${ico("send")}<span>Send</span></button>
-              </form>`
+              </form>`}`
             : `<div class="cv-empty"><p>Pick a conversation.</p></div>`}
           </div>
         </div>
@@ -669,6 +844,7 @@
     if (!c) return;
     const b = $("#bubbles"); b.scrollTop = b.scrollHeight; keepBottomOnLoad(b);
     if (LIVE) ensureMsgPhotos(c).then((changed) => changed && refreshMessages(c.id)).catch((err) => console.warn("Message photos:", err));
+    if (mod.banned) return;
     const ta = $("#msgText"), form = $("#composer"), sendBtn = form.querySelector("button[type=submit]");
     const submit = () => (form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event("submit", { cancelable: true })));
     ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
@@ -914,9 +1090,11 @@
   }
   function accountView() {
     if (!LIVE) { location.hash = "#/market"; return; }
-    if (gate("see your account")) return;
+    if (gate("see your account", true)) return;
     const mine = st.listings.filter((l) => l.seller === me.id);
     view(profileForm("Your account", `Signed in as <b>${esc(authUser.email || "")}</b>.`, "Save changes") + `
+        ${mod.banned ? suspendedNote() : ""}
+        ${mod.admin ? `<p class="muted">You're a manager. <a href="#/manage">Open the Manage page</a>.</p>` : ""}
         <section class="aside-board" aria-labelledby="myTitle">
           <h2 id="myTitle">Your entries</h2>
           ${mine.length ? `<ul class="mini-threads">${mine.map((l) => `<li><a href="#/item/${esc(l.id)}">${esc(l.title)}</a> <span class="muted">${l.sold ? "Closed" : kindLabel[l.kind]}</span></li>`).join("")}</ul>` : `<p class="muted">You haven't posted anything yet.</p>`}
@@ -924,6 +1102,204 @@
         <p class="signout"><button type="button" class="btn btn-ghost" data-act="signout">Sign out</button></p>
       </section>`, "Your account");
     $("#pfForm").addEventListener("submit", async (e) => { e.preventDefault(); if (await saveProfile(e.target)) { toast("Saved."); route(); } });
+  }
+
+  /* =====================================================================
+     Manage (managers only)
+     ===================================================================== */
+  const MG_TABS = [["reports", "Reports"], ["people", "People"], ["log", "Log"], ["managers", "Managers"]];
+  const ACTIONS = { remove: "Removed", suspend: "Suspended", restore: "Restored", resolve: "Marked handled", dismiss: "Dismissed", reopen: "Reopened", "add-manager": "Added manager", "remove-manager": "Removed manager" };
+  const when = (t) => (t ? `<time datetime="${new Date(t).toISOString()}" title="${new Date(t).toLocaleString("en-GB")}">${ago(t)}</time>` : "—");
+  let mgSeq = 0;
+  function manageView(tab, params) {
+    if (gate("manage the site", true)) return;
+    if (!mod.admin) return notFound("This page is only for the site's managers.");
+    if (!MG_TABS.some(([k]) => k === tab)) tab = "reports";
+    const seq = ++mgSeq, still = () => seq === mgSeq && location.hash.startsWith("#/manage");
+    view(`
+      <section class="page manage" aria-labelledby="mgTitle">
+        <div class="page-head"><h1 id="mgTitle">Manage</h1><p>Handle reports, suspend accounts and see what every manager did. Only managers can open this page.${LIVE ? "" : " In the demo you're a manager, and changes stay in this browser."}</p></div>
+        <dl class="stats" id="mgStats" aria-busy="true">${statsHtml(null)}</dl>
+        <nav class="dividers" aria-label="Manage sections">
+          ${MG_TABS.map(([k, v]) => `<a href="#/manage/${k}" ${k === tab ? 'aria-current="page"' : ""}>${v}${k === "reports" && mod.open ? `<span class="n">${mod.open}</span>` : ""}</a>`).join("")}
+        </nav>
+        <div class="sheet mg-body" id="mgBody"><p class="muted pad" aria-busy="true">Loading…</p></div>
+      </section>`, "Manage");
+    adminDb.overview().then((o) => { if (still()) { $("#mgStats").innerHTML = statsHtml(o); $("#mgStats").removeAttribute("aria-busy"); renderManage(); } })
+      .catch((err) => console.warn(err));
+    const body = $("#mgBody");
+    const run = { reports: mgReports, people: mgPeople, log: mgLog, managers: mgManagers }[tab];
+    run(body, params, still).catch((err) => { if (still()) body.innerHTML = `<div class="lg-empty"><p>${esc(friendly(err))}</p><button type="button" class="btn btn-ghost" data-act="retry-route">Try again</button></div>`; });
+  }
+  function statsHtml(o) {
+    const n = (v) => (o ? Number(v).toLocaleString("en-US") : "–");
+    const items = [
+      ["Open reports", o && o.reports_open, o && o.reports_open ? "need a look" : "all clear", o && o.reports_open ? " hot" : ""],
+      ["People", o && o.people, o ? `+${n(o.people_7d)} this week` : ""],
+      ["Open entries", o && o.listings_open, o ? `${n(o.listings)} in all · +${n(o.listings_7d)} this week` : ""],
+      ["Board posts", o && o.threads + o.replies, o ? `+${n(o.posts_7d)} this week` : ""],
+      ["Messages", o && o.messages_7d, "this week"],
+      ["Suspended", o && o.banned, "accounts"]
+    ];
+    return items.map(([k, v, sub, cls = ""]) => `<div class="stat${cls}"><dt>${k}</dt><dd><b>${n(v)}</b><span>${sub}</span></dd></div>`).join("");
+  }
+
+  // Reports, grouped so several reports about one thing are handled together.
+  async function mgReports(body, params, still) {
+    const show = ["open", "done", "dismissed"].includes(params.get("show")) ? params.get("show") : "open";
+    const list = await adminDb.reports(show); if (!still()) return;
+    const groups = new Map();
+    for (const x of list) { const k = x.type + ":" + x.target; if (!groups.has(k)) groups.set(k, { type: x.type, target: x.target, reports: [] }); groups.get(k).reports.push(x); }
+    const gs = [...groups.values()];
+    await Promise.all(gs.map(async (g) => { try { g.sum = await adminDb.target(g.type, g.target); } catch (err) { console.warn(err); g.sum = null; } }));
+    if (!still()) return;
+    const empty = { open: "No open reports. All quiet.", done: "Nothing handled yet.", dismissed: "No dismissed reports." }[show];
+    body.innerHTML = `
+      <div class="mg-filter" role="group" aria-label="Which reports">
+        ${[["open", "Open"], ["done", "Handled"], ["dismissed", "Dismissed"]].map(([k, v]) => `<a class="chip" href="#/manage/reports?show=${k}" ${k === show ? 'aria-current="true"' : ""}>${v}</a>`).join("")}
+      </div>
+      ${gs.length ? `<div class="rp-list">${gs.map(reportCard).join("")}</div>` : `<div class="lg-empty"><p>${empty}</p></div>`}`;
+  }
+  function reportCard(g) {
+    const s = g.sum, first = g.reports[0], open = first.status === "open", ids = g.reports.map((x) => x.id).join(",");
+    const reporters = new Set(g.reports.map((x) => x.reporter));
+    // For a conversation, the person to look at is the one who didn't report it.
+    const owner = s ? (s.people ? s.people.find((p) => !reporters.has(p)) || null : s.owner) : null;
+    const label = typeLabel[g.type];
+    return `
+      <article class="rp${open ? "" : " closed"}" aria-label="${esc(label)} report">
+        <header class="rp-head">
+          <span class="rp-type">${label}</span>
+          ${s ? (s.href ? `<a class="rp-title" href="${esc(s.href)}">${esc(s.title)}</a>` : `<b class="rp-title">${esc(s.title)}</b>`) : `<b class="rp-title gone">Already removed</b>`}
+          ${owner ? `<span class="muted">${g.type === "conversation" ? "Reported person:" : "By"} ${esc(user(owner).name)}</span>` : ""}
+          <span class="rp-count">${g.reports.length} ${g.reports.length === 1 ? "report" : "reports"}</span>
+        </header>
+        ${s ? targetHtml(g.type, s) : ""}
+        <ul class="rp-reasons">${g.reports.map((x) => `<li><p>${esc(x.reason)}</p><span class="muted">${esc(user(x.reporter).name)} · ${when(x.at)}</span></li>`).join("")}</ul>
+        ${open ? "" : `<p class="rp-done">${first.status === "done" ? "Handled" : "Dismissed"} ${when(first.handledAt)}${first.note ? ` · ${esc(first.note)}` : ""}</p>`}
+        <div class="rp-acts">
+          ${open ? `
+            ${s && g.type !== "conversation" ? `<button type="button" class="btn btn-danger" data-mg="remove" data-type="${g.type}" data-id="${esc(g.target)}">Remove ${label.toLowerCase()}</button>` : ""}
+            ${owner && owner !== myId() ? `<button type="button" class="btn btn-ghost" data-mg="ban" data-user="${esc(owner)}" data-name="${esc(user(owner).name)}" data-ids="${ids}">Suspend ${esc(user(owner).name)}</button>` : ""}
+            <button type="button" class="btn btn-ghost" data-mg="done" data-ids="${ids}">Mark handled</button>
+            <button type="button" class="link-btn" data-mg="dismiss" data-ids="${ids}">Dismiss</button>`
+          : `<button type="button" class="link-btn" data-mg="reopen" data-ids="${ids}">Reopen</button>`}
+        </div>
+      </article>`;
+  }
+  function targetHtml(type, s) {
+    if (type === "conversation") return `
+      <details class="rp-convo">
+        <summary>Read the conversation (${s.messages.length} ${s.messages.length === 1 ? "message" : "messages"})</summary>
+        <p class="muted small">You can read this because someone in it reported it. Keep what you read to yourself.</p>
+        <ol class="rp-msgs">${s.messages.map((m) => `<li><b>${esc(user(m.from).name)}</b> <span class="muted">${when(m.at)}</span>${m.body ? `<p>${esc(m.body)}</p>` : ""}
+          ${msgPhotos(m).filter(Boolean).map((p) => `<a href="${esc(p)}" target="_blank" rel="noopener"><img src="${esc(p)}" alt="Photo sent by ${esc(user(m.from).name)}"></a>`).join("")}</li>`).join("") || `<li class="muted">No messages.</li>`}</ol>
+      </details>`;
+    const body = s.body.length > 320 ? s.body.slice(0, 320) + "…" : s.body;
+    return `<div class="rp-target">${s.photo ? `<img src="${esc(s.photo)}" alt="">` : ""}<div>${s.sub ? `<p class="muted small">${esc(s.sub)}</p>` : ""}<p>${esc(body)}</p></div></div>`;
+  }
+
+  async function mgPeople(body, params, still) {
+    const q = params.get("q") || "";
+    body.innerHTML = `
+      <form class="tools mg-search" id="pplForm" role="search">
+        <label class="fld fld-q"><span>Find a person</span><input type="search" name="q" value="${esc(q)}" placeholder="Name or email"></label>
+        <button type="submit" class="btn btn-ghost">Search</button>
+      </form>
+      <div id="pplList"><p class="muted pad" aria-busy="true">Loading…</p></div>`;
+    $("#pplForm").addEventListener("submit", (e) => { e.preventDefault(); location.hash = "#/manage/people" + (e.target.q.value.trim() ? "?q=" + encodeURIComponent(e.target.q.value.trim()) : ""); });
+    const list = await adminDb.people(q); if (!still()) return;
+    list.forEach((p) => { if (p.name && !users.has(p.id)) users.set(p.id, { id: p.id, name: p.name, province: p.province }); });
+    $("#pplList").innerHTML = list.length ? `
+      <div class="mg-scroll"><table class="mg-table">
+        <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Joined</th><th scope="col">Last seen</th><th scope="col" class="num">Entries</th><th scope="col" class="num">Posts</th><th scope="col">Status</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody>${list.map((p) => `
+          <tr${p.banned ? ' class="is-banned"' : ""}>
+            <th scope="row">${p.name ? esc(p.name) : `<span class="muted">No name yet</span>`}<small>${esc(p.province || "")}</small></th>
+            <td class="mail">${esc(p.email || "")}</td>
+            <td>${when(p.joined)}</td><td>${when(p.lastSeen)}</td>
+            <td class="num">${p.listings}</td><td class="num">${p.posts}</td>
+            <td>${p.admin ? `<span class="tag">Manager</span>` : ""}${p.banned ? `<span class="tag tag-ban" title="${esc(p.reason)}">Suspended</span><small>${esc(p.reason)}</small>` : ""}${!p.admin && !p.banned ? `<span class="muted">Active</span>` : ""}</td>
+            <td class="act">${p.id === myId() ? `<span class="muted small">You</span>` : p.admin ? "" : p.banned
+              ? `<button type="button" class="link-btn" data-mg="restore" data-user="${esc(p.id)}" data-name="${esc(p.name || p.email)}">Restore</button>`
+              : `<button type="button" class="link-btn danger" data-mg="ban" data-user="${esc(p.id)}" data-name="${esc(p.name || p.email)}">Suspend</button>`}</td>
+          </tr>`).join("")}</tbody>
+      </table></div>
+      ${list.length >= 300 ? `<p class="muted small pad">Showing the newest 300. Search to find someone older.</p>` : ""}`
+      : `<div class="lg-empty"><p>${q ? `Nobody matches “${esc(q)}”.` : "Nobody has signed up yet."}</p></div>`;
+  }
+
+  async function mgLog(body, params, still) {
+    const list = await adminDb.log(); if (!still()) return;
+    body.innerHTML = list.length ? `
+      <div class="mg-scroll"><table class="mg-table">
+        <thead><tr><th scope="col">When</th><th scope="col">Manager</th><th scope="col">What</th><th scope="col">Details</th></tr></thead>
+        <tbody>${list.map((x) => `<tr><td>${when(x.at)}</td><td>${esc(x.who)}</td><td><b>${esc(ACTIONS[x.action] || x.action)}</b>${x.action === "remove" && x.type ? ` ${esc((typeLabel[x.type] || x.type).toLowerCase())}` : ""}</td><td>${esc(x.detail)}</td></tr>`).join("")}</tbody>
+      </table></div>` : `<div class="lg-empty"><p>Nothing yet. Every removal, suspension and report decision will be listed here.</p></div>`;
+  }
+
+  async function mgManagers(body, params, still) {
+    const list = await adminDb.managers(); if (!still()) return;
+    body.innerHTML = `
+      <ul class="mg-people">${list.map((m) => `
+        <li><span><b>${esc(m.name || "No name yet")}</b>${m.id === myId() ? " (you)" : ""}<small>${esc(m.email || "")} · manager since ${new Date(m.at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}</small></span>
+          ${list.length > 1 ? `<button type="button" class="link-btn danger" data-mg="unmanager" data-user="${esc(m.id)}" data-name="${esc(m.name || m.email)}">${m.id === myId() ? "Step down" : "Remove"}</button>` : ""}</li>`).join("")}
+      </ul>
+      <form class="form mg-add" id="mgrForm">
+        <label class="fld"><span>Add a manager by email</span><input type="email" name="email" required placeholder="${LIVE ? "name@example.com" : "e.g. ploy@example.com"}"></label>
+        <button type="submit" class="btn btn-stamp">Add manager</button>
+        <p class="muted small">They must have signed in on the site at least once. Managers can remove anything, suspend people and read reported conversations, so only add people you trust.</p>
+        <p class="form-err" id="mgrErr" role="alert"></p>
+      </form>`;
+    $("#mgrForm").addEventListener("submit", async (e) => {
+      e.preventDefault(); const btn = e.target.querySelector("button"); btn.disabled = true; $("#mgrErr").textContent = "";
+      try { await adminDb.addManager(e.target.email.value); toast("Manager added."); route(); }
+      catch (err) { $("#mgrErr").textContent = friendly(err); btn.disabled = false; }
+    });
+  }
+
+  /* ---------- Suspend dialog ---------- */
+  const banDlg = $("#banDlg"); let banTarget = null;
+  function openBan(userId, name, ids) {
+    banTarget = { userId, ids }; $("#banForm").reset(); $("#banErr").textContent = "";
+    $("#banTitle").textContent = `Suspend ${name}`;
+    $("#banIntro").textContent = `${name} will still be able to sign in and read, but not post, reply, message or report until you restore the account.`;
+    banDlg.showModal ? banDlg.showModal() : banDlg.setAttribute("open", "");
+  }
+  $("#banCancel").addEventListener("click", () => banDlg.close());
+  $("#banForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const reason = e.target.reason.value.trim(), removePosts = e.target.remove.checked;
+    if (reason.length < 3) { $("#banErr").textContent = "Give a reason. They'll see it."; return; }
+    if (removePosts && !confirm("Remove all of their entries, threads and replies? This can't be undone.")) return;
+    const btn = e.target.querySelector("button[type=submit]"); btn.disabled = true;
+    try {
+      await adminDb.ban(banTarget.userId, true, reason, removePosts);
+      if (banTarget.ids) await adminDb.resolve(banTarget.ids, "done", "Suspended");
+      banDlg.close(); toast("Account suspended."); await adminDb.whoami().catch(() => {}); renderManage(); route();
+    } catch (err) { $("#banErr").textContent = friendly(err); }
+    btn.disabled = false;
+  });
+
+  async function manageAction(a) {
+    const act = a.dataset.mg, ids = (a.dataset.ids || "").split(",").filter(Boolean);
+    if (act === "remove") {
+      if (!confirm(`Remove this ${typeLabel[a.dataset.type].toLowerCase()} for everyone? This can't be undone.`)) return;
+      a.disabled = true; await adminDb.remove(a.dataset.type, a.dataset.id); toast("Removed.");
+    }
+    if (act === "ban") return openBan(a.dataset.user, a.dataset.name, ids.length ? ids : null);
+    if (act === "restore") { a.disabled = true; await adminDb.ban(a.dataset.user, false); toast(`${a.dataset.name} can post again.`); }
+    if (act === "done" || act === "dismiss" || act === "reopen") {
+      a.disabled = true; await adminDb.resolve(ids, act === "reopen" ? "open" : act, act === "dismiss" ? "Dismissed" : "");
+      toast(act === "reopen" ? "Reopened." : act === "done" ? "Marked handled." : "Dismissed.");
+    }
+    if (act === "unmanager") {
+      const self = a.dataset.user === myId();
+      if (!confirm(self ? "Stop being a manager? You'll lose access to this page." : `Remove ${a.dataset.name} as a manager?`)) return;
+      a.disabled = true; await adminDb.dropManager(a.dataset.user); toast(self ? "You're no longer a manager." : "Manager removed.");
+      if (self) { await adminDb.whoami().catch(() => {}); renderManage(); location.hash = "#/market"; return; }
+    }
+    await adminDb.whoami().catch(() => {}); renderManage(); route();
   }
 
   function safetyView() {
@@ -939,7 +1315,7 @@
           <li><b>Never pay a deposit</b> to someone who pushes you to hurry or wants payment outside Thailand.</li>
           <li><b>Safety gear</b> (ropes, harnesses, slings, helmets): ask about its age and history. Many climbers won't buy these used at all.</li>
           <li><b>Be honest</b> about condition. The register works because people tell the truth.</li>
-          <li><b>See something wrong?</b> Use <b>Report</b> on the entry, post or conversation. Reports go to the people who run the site.</li>
+          <li><b>See something wrong?</b> Use <b>Report</b> on the entry, post or conversation. Reports go to the site's managers, and the person you report isn't told who reported them. Managers can read a conversation only after someone in it reports it.</li>
         </ol>
       </article>`, "Trading safely");
   }
@@ -958,6 +1334,7 @@
     const p = path.split("/").filter(Boolean), params = new URLSearchParams(qs || "");
     const top = p[0] || "market";
     const navKey = top === "item" ? "market" : top === "thread" || top === "new-thread" ? "board" : top === "signin" || top === "welcome" ? "account" : top;
+    if (top !== "manage") mgSeq++; // drop any Manage page still loading
     $$("[data-nav]").forEach((a) => a.toggleAttribute("aria-current", a.dataset.nav === navKey));
     if (!ready) return bootError ? errorView() : loadingView();
     if (top === "market") marketView();
@@ -971,6 +1348,7 @@
     else if (top === "signin") signinView(params);
     else if (top === "welcome") welcomeView(params);
     else if (top === "account") accountView();
+    else if (top === "manage") manageView(p[1] || "reports", params);
     else notFound("That page isn't here.");
     const fresh = sessionStorage.getItem("om-stamp");
     if (fresh && top === "item" && p[1] === fresh) { sessionStorage.removeItem("om-stamp"); $(".stamp-big")?.classList.add("press"); toast("Your entry is in the register."); }
@@ -1000,12 +1378,14 @@
     const reason = e.target.reason.value.trim();
     if (reason.length < 3) { $("#reportErr").textContent = "Tell us a little about what's wrong."; return; }
     const btn = e.target.querySelector("button[type=submit]"); btn.disabled = true;
-    try { await db.report(reportTarget.type, reportTarget.id, reason); dlg.close(); toast(LIVE ? "Thanks. Your report was sent." : "Thanks. (Demo: reports aren't sent anywhere.)"); }
+    try { await db.report(reportTarget.type, reportTarget.id, reason); dlg.close(); toast(LIVE ? "Thanks. Your report was sent." : "Thanks. (Demo: you'll find it on the Manage page.)"); if (mod.admin) { adminDb.whoami().then(renderManage).catch(() => {}); } }
     catch (err) { $("#reportErr").textContent = friendly(err); }
     btn.disabled = false;
   });
 
   document.addEventListener("click", async (e) => {
+    const m = e.target.closest("[data-mg]");
+    if (m) { try { await manageAction(m); } catch (err) { m.disabled = false; toast(friendly(err)); } return; }
     const a = e.target.closest("[data-act]"); if (!a) return;
     const act = a.dataset.act;
     try {
@@ -1016,9 +1396,17 @@
       }
       if (act === "message") { if (!needMe()) return; a.disabled = true; location.hash = "#/messages/" + (await db.startConvo(a.dataset.id)); }
       if (act === "report") openReport(a.dataset.type, a.dataset.id);
+      if (act === "mod-remove") {
+        const what = typeLabel[a.dataset.type].toLowerCase();
+        if (!confirm(`Remove this ${what} for everyone? This can't be undone. It will be listed in the manager log.`)) return;
+        a.disabled = true; await adminDb.remove(a.dataset.type, a.dataset.id, "Removed from the page");
+        await adminDb.whoami().catch(() => {}); renderManage(); toast("Removed.");
+        if (a.dataset.type === "listing") location.hash = "#/market"; else if (a.dataset.type === "thread") location.hash = "#/board"; else route();
+      }
+      if (act === "retry-route") route();
       if (act === "signout") { await sb.auth.signOut(); location.hash = "#/market"; toast("Signed out."); }
       if (act === "retry") boot();
-      if (act === "reset-demo" && !LIVE) { if (confirm("Reset the demo? Your posts and messages in this browser will be cleared.")) { db.reset(); location.hash = "#/market"; route(); toast("Demo reset."); } }
+      if (act === "reset-demo" && !LIVE) { if (confirm("Reset the demo? Your posts and messages in this browser will be cleared.")) { db.reset(); demoAdmin.whoami(); renderManage(); location.hash = "#/market"; route(); toast("Demo reset."); } }
     } catch (err) { a.disabled = false; toast(friendly(err)); }
   });
 
@@ -1065,8 +1453,12 @@
   } else {
     try { st = JSON.parse(localStorage.getItem(KEY)) || seedState(); } catch { st = seedState(); }
     if (!st.seq) st = seedState();
+    // Saved before the Manage page existed: add its sample data, and ids for replies.
+    if (!st.reports) Object.assign(st, seedModeration(Date.now()));
+    st.threads.forEach((t) => t.replies.forEach((x, j) => { if (!x.id) x.id = t.id + "-r" + j; }));
     S.users.forEach((u) => users.set(u.id, u));
     me = S.me;
+    demoAdmin.whoami(); renderManage();
     $("#demoNote").hidden = false;
     renderUnread();
     route();

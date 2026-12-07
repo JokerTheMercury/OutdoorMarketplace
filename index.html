@@ -53,6 +53,7 @@
       <a href="#/market" data-nav="market"><svg class="ico"><use href="#i-market"/></svg><span>Market</span></a>
       <a href="#/board" data-nav="board"><svg class="ico"><use href="#i-board"/></svg><span>Board</span></a>
       <a href="#/messages" data-nav="messages"><svg class="ico"><use href="#i-mail"/></svg><span>Messages</span><b class="badge" id="unread" hidden></b></a>
+      <a href="#/manage" data-nav="manage" id="mgr" hidden><svg class="ico"><use href="#i-shield"/></svg><span>Manage</span><b class="badge" id="openReports" hidden></b></a>
       <a href="#/signin" data-nav="account" id="acct" hidden><svg class="ico"><use href="#i-user"/></svg><span id="acctName">Sign in</span></a>
     </nav>
     <button type="button" class="theme-btn" id="themeBtn" aria-pressed="false" title="Dark mode">
@@ -86,6 +87,20 @@
     <div class="dlg-acts">
       <button type="submit" class="btn btn-stamp" value="send">Send report</button>
       <button type="button" class="btn btn-ghost" id="reportCancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="sheet report-dlg" id="banDlg" aria-labelledby="banTitle">
+  <form method="dialog" class="form" id="banForm">
+    <h2 id="banTitle">Suspend account</h2>
+    <p class="muted" id="banIntro"></p>
+    <label class="fld"><span>Reason (they will see it)</span><textarea name="reason" required minlength="3" maxlength="500" placeholder="e.g. Asked buyers for deposits and didn't send the item"></textarea></label>
+    <label class="check"><input type="checkbox" name="remove"> Also remove all their entries, threads and replies</label>
+    <p class="form-err" id="banErr" role="alert"></p>
+    <div class="dlg-acts">
+      <button type="submit" class="btn btn-danger">Suspend</button>
+      <button type="button" class="btn btn-ghost" id="banCancel">Cancel</button>
     </div>
   </form>
 </dialog>

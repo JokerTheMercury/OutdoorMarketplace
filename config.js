@@ -11,5 +11,7 @@
  */
 window.OM_CONFIG = {
   supabaseUrl: "",
-  supabaseAnonKey: ""
+  supabaseAnonKey: "",
+  // Optional: shown to suspended accounts so they can appeal. Leave empty to hide.
+  contactEmail: ""
 };
