@@ -8,48 +8,291 @@
   const ico = (n, c = "ico") => `<svg class="${c}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
   const DAY = 864e5;
   const reduce = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2));
+  const ICONS = { shelter: "tent", packs: "pack", footwear: "shoe", clothing: "jacket", climbing: "draw", cooking: "stove", sleep: "bag", lights: "lamp", other: "other" };
 
   /* =====================================================================
-     Data layer (demo): seed + localStorage. Swap this block for a real
-     backend later; views only call db.* functions.
+     Mode. With Supabase settings in config.js the site is live: real
+     accounts, shared listings and private messages. Without them it runs
+     the demo on sample data saved only in this browser.
      ===================================================================== */
+  const CFG = window.OM_CONFIG || {};
+  // Note this before Supabase starts: it strips ?code= from the address itself
+  // once it has finished signing the person in.
+  const ARRIVAL = new URLSearchParams(location.search);
+  const ARRIVED = ARRIVAL.has("code") || ARRIVAL.has("error") || ARRIVAL.has("error_description");
+  const LIVE = !!(CFG.supabaseUrl && CFG.supabaseAnonKey && window.supabase);
+  const sb = LIVE ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, {
+    auth: { flowType: "pkce", detectSessionInUrl: true, persistSession: true, autoRefreshToken: true }
+  }) : null;
+
+  // Shared, in-memory view of the data. Views read from here; db.* writes.
+  let st = { listings: [], threads: [], conversations: [] };
+  const users = new Map();
+  let me = null;        // signed-in person's profile: { id, name, province }
+  let authUser = null;  // live: signed in, maybe without a profile yet
+  let ready = !LIVE, bootError = null;
+
+  const user = (id) => users.get(id) || { name: "Member", province: "" };
+  const myId = () => (me ? me.id : null);
+
+  /* ---------- Demo store (localStorage) ---------- */
   const KEY = "om-demo-v1";
-  const now = Date.now();
-  const seedState = () => ({
-    listings: S.listings.map((l, i) => ({ ...l, no: S.listings.length - i, at: now - l.daysAgo * DAY - i * 3600e3, photos: [] })),
-    threads: S.threads.map((t, i) => ({ ...t, no: S.threads.length - i, at: now - t.daysAgo * DAY - i * 3600e3,
-      replies: t.replies.map((r, j) => ({ ...r, at: now - r.daysAgo * DAY + j * 600e3 })) })),
-    conversations: S.conversations.map((c) => ({ ...c, read: true, messages: c.messages.map((m, j) => ({ ...m, at: now - m.daysAgo * DAY + j * 900e3 })) })),
-    seq: { L: 100, T: 100, C: 100 }
-  });
-  let st;
-  try { st = JSON.parse(localStorage.getItem(KEY)) || seedState(); } catch { st = seedState(); }
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { toast("Browser storage is full. Try smaller photos."); } };
-  const user = (id) => S.users.find((u) => u.id === id) || { name: "Member", province: "" };
-  const db = {
-    listings: () => st.listings,
+  function seedState() {
+    const now = Date.now();
+    return {
+      listings: S.listings.map((l, i) => ({ ...l, no: S.listings.length - i, at: now - l.daysAgo * DAY - i * 3600e3, photos: [] })),
+      threads: S.threads.map((t, i) => ({ ...t, no: S.threads.length - i, at: now - t.daysAgo * DAY - i * 3600e3,
+        replies: t.replies.map((r, j) => ({ ...r, at: now - r.daysAgo * DAY + j * 600e3 })) })),
+      conversations: S.conversations.map((c) => ({ ...c, read: true, messages: c.messages.map((m, j) => ({ ...m, at: now - m.daysAgo * DAY + j * 900e3 })) })),
+      seq: { L: 100, T: 100, C: 100 }
+    };
+  }
+  const save = () => { if (LIVE) return; try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { toast("Browser storage is full. Try smaller photos."); } };
+
+  const read = {
     listing: (id) => st.listings.find((l) => l.id === id),
-    addListing(d) { const id = "L" + ++st.seq.L; const no = Math.max(0, ...st.listings.map((l) => l.no)) + 1; st.listings.unshift({ ...d, id, no, at: Date.now(), seller: S.me.id }); save(); return id; },
-    markSold(id) { const l = db.listing(id); l.sold = true; save(); },
-    threads: () => st.threads,
     thread: (id) => st.threads.find((t) => t.id === id),
-    addThread(d) { const id = "T" + ++st.seq.T; const no = Math.max(0, ...st.threads.map((t) => t.no)) + 1; st.threads.unshift({ ...d, id, no, at: Date.now(), author: S.me.id, replies: [] }); save(); return id; },
-    reply(id, body) { db.thread(id).replies.push({ author: S.me.id, body, at: Date.now() }); save(); },
-    convos: () => st.conversations,
-    convo: (id) => st.conversations.find((c) => c.id === id),
-    convoFor(listingId) {
-      let c = st.conversations.find((x) => x.listing === listingId);
-      if (!c) { const l = db.listing(listingId); c = { id: "C" + ++st.seq.C, listing: listingId, with: l.seller, messages: [], read: true }; st.conversations.unshift(c); save(); }
-      return c;
+    convo: (id) => st.conversations.find((c) => c.id === id)
+  };
+
+  const demoDb = {
+    async addListing(d, photos) {
+      const id = "L" + ++st.seq.L; const no = Math.max(0, ...st.listings.map((l) => l.no)) + 1;
+      st.listings.unshift({ ...d, photos, id, no, at: Date.now(), seller: myId(), icon: ICONS[d.cat] }); save(); return id;
     },
-    send(cid, body, photos = []) {
-      const c = db.convo(cid); c.messages.push({ from: S.me.id, body, photos, at: Date.now() }); save();
+    async markSold(id) { read.listing(id).sold = true; save(); },
+    async deleteListing(id) { st.listings = st.listings.filter((l) => l.id !== id); st.conversations = st.conversations.filter((c) => c.listing !== id); save(); },
+    async addThread(d) {
+      const id = "T" + ++st.seq.T; const no = Math.max(0, ...st.threads.map((t) => t.no)) + 1;
+      st.threads.unshift({ ...d, id, no, at: Date.now(), author: myId(), replies: [] }); save(); return id;
+    },
+    async reply(id, body) { read.thread(id).replies.push({ author: myId(), body, at: Date.now() }); save(); },
+    async startConvo(listingId) {
+      let c = st.conversations.find((x) => x.listing === listingId);
+      if (!c) { const l = read.listing(listingId); c = { id: "C" + ++st.seq.C, listing: listingId, with: l.seller, messages: [], read: true }; st.conversations.unshift(c); save(); }
+      return c.id;
+    },
+    async send(cid, body, photos) {
+      const c = read.convo(cid); c.messages.push({ from: myId(), body, photos, at: Date.now() }); save();
       // Demo only: a labelled automatic reply so the flow can be tried end to end.
-      if (c.messages.filter((m) => m.from !== S.me.id).length === 0 || Math.random() < 0.5) {
-        setTimeout(() => { c.messages.push({ from: c.with, body: "Demo auto-reply: thanks, I'll get back to you soon.", at: Date.now(), auto: true }); c.read = location.hash === "#/messages/" + cid; save(); renderUnread(); if (location.hash === "#/messages/" + cid) route(); }, 1600);
+      if (c.messages.filter((m) => m.from !== myId()).length === 0 || Math.random() < 0.5) {
+        setTimeout(() => {
+          c.messages.push({ from: c.with, body: "Demo auto-reply: thanks, I'll get back to you soon.", at: Date.now(), auto: true });
+          c.read = location.hash === "#/messages/" + cid; save(); renderUnread(); refreshMessages(cid);
+        }, 1600);
       }
     },
+    async markRead(cid) { const c = read.convo(cid); if (c && !c.read) { c.read = true; save(); } },
+    async report() { /* nothing is sent in the demo */ },
     reset() { localStorage.removeItem(KEY); st = seedState(); }
+  };
+
+  /* ---------- Live store (Supabase) ---------- */
+  const listingPhotoUrl = (path) => `${CFG.supabaseUrl}/storage/v1/object/public/listing-photos/${path}`;
+  const signed = new Map(); // private message photo path -> temporary URL (or our own local copy)
+
+  function dataUrlToBlob(d) {
+    const [head, b64] = d.split(","); const bin = atob(b64); const a = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+    return new Blob([a], { type: head.slice(5, head.indexOf(";")) || "image/jpeg" });
+  }
+  const fail = (error) => { if (error) throw error; };
+  const mapListing = (r) => ({
+    id: String(r.id), no: r.id, kind: r.kind, title: r.title, brand: r.brand, cat: r.cat, cond: r.cond, price: r.price || 0,
+    exchangeFor: r.exchange_for || "", province: r.province, body: r.body, seller: r.seller, sold: r.sold,
+    at: Date.parse(r.created_at), icon: ICONS[r.cat] || "other", paths: r.photos || [], photos: (r.photos || []).map(listingPhotoUrl)
+  });
+  const mapThread = (r) => ({ id: String(r.id), no: r.id, topic: r.topic, brand: r.brand || "", title: r.title, body: r.body, author: r.author, at: Date.parse(r.created_at), replies: [] });
+  const mapReply = (r) => ({ id: r.id, author: r.author, body: r.body, at: Date.parse(r.created_at) });
+  const mapMsg = (r) => ({ id: r.id, from: r.sender, body: r.body || "", paths: r.photos || [], at: Date.parse(r.created_at) });
+  function mapConvo(r) {
+    const mine = r.buyer === myId() ? r.buyer_read_at : r.seller_read_at;
+    const read = !r.last_message_at || r.last_sender === myId() || (!!mine && Date.parse(mine) >= Date.parse(r.last_message_at));
+    return { id: String(r.id), listing: String(r.listing_id), with: r.buyer === myId() ? r.seller : r.buyer, messages: [], read };
+  }
+
+  async function loadProfiles(ids) {
+    const missing = [...new Set(ids)].filter((id) => id && !users.has(id));
+    for (let i = 0; i < missing.length; i += 100) {
+      const { data, error } = await sb.from("profiles").select("id,name,province").in("id", missing.slice(i, i + 100)); fail(error);
+      data.forEach((p) => users.set(p.id, p));
+    }
+  }
+  // Small community for now: the newest 500 listings and threads, with their
+  // replies, load at once. Page this when the register grows past that.
+  let loadedAt = 0;
+  async function loadPublic() {
+    const [L, T, R] = await Promise.all([
+      sb.from("listings").select("*").order("created_at", { ascending: false }).limit(500),
+      sb.from("threads").select("*").order("created_at", { ascending: false }).limit(500),
+      sb.from("replies").select("*").order("created_at").limit(5000)
+    ]);
+    fail(L.error); fail(T.error); fail(R.error);
+    const keep = st.listings.filter((l) => l.extra); // listings fetched for older conversations
+    st.listings = [...L.data.map(mapListing), ...keep.filter((k) => !L.data.some((r) => String(r.id) === k.id))];
+    const threads = T.data.map(mapThread); const byId = new Map(threads.map((t) => [t.id, t]));
+    R.data.forEach((r) => byId.get(String(r.thread_id))?.replies.push(mapReply(r)));
+    st.threads = threads;
+    await loadProfiles([...st.listings.map((l) => l.seller), ...threads.map((t) => t.author), ...R.data.map((r) => r.author)]);
+    loadedAt = Date.now();
+  }
+  async function loadConvos() {
+    if (!me) { st.conversations = []; return; }
+    const { data: rows, error } = await sb.from("conversations").select("*").order("last_message_at", { ascending: false, nullsFirst: false }); fail(error);
+    const convos = rows.map(mapConvo);
+    if (convos.length) {
+      const { data: msgs, error: e2 } = await sb.from("messages").select("*").in("conversation_id", rows.map((r) => r.id)).order("created_at"); fail(e2);
+      const byId = new Map(convos.map((c) => [c.id, c]));
+      msgs.forEach((m) => byId.get(String(m.conversation_id))?.messages.push(mapMsg(m)));
+      // Conversations about listings older than the newest 500
+      const missing = convos.map((c) => c.listing).filter((id) => !read.listing(id));
+      if (missing.length) {
+        const { data: more, error: e3 } = await sb.from("listings").select("*").in("id", missing); fail(e3);
+        more.forEach((r) => st.listings.push({ ...mapListing(r), extra: true }));
+        await loadProfiles(more.map((r) => r.seller));
+      }
+      await loadProfiles(convos.map((c) => c.with));
+    }
+    st.conversations = convos;
+  }
+  async function uploadPhotos(bucket, folder, dataUrls) {
+    const paths = [];
+    for (const d of dataUrls) {
+      const path = `${folder}/${uid()}.jpg`;
+      const { error } = await sb.storage.from(bucket).upload(path, dataUrlToBlob(d), { contentType: "image/jpeg", upsert: false }); fail(error);
+      paths.push(path);
+    }
+    return paths;
+  }
+  async function ensureMsgPhotos(c) {
+    const need = c.messages.flatMap((m) => m.paths || []).filter((p) => !signed.has(p));
+    if (!need.length) return false;
+    const { data, error } = await sb.storage.from("message-photos").createSignedUrls(need, 3600); fail(error);
+    let added = false;
+    data.forEach((d) => { if (d.signedUrl && d.path) { signed.set(d.path, d.signedUrl); added = true; } });
+    return added;
+  }
+
+  // Someone followed a link to something posted after this page loaded.
+  const tried = new Set();
+  async function fetchListing(id) {
+    const { data, error } = await sb.from("listings").select("*").eq("id", id).maybeSingle(); fail(error);
+    if (data && !read.listing(id)) { await loadProfiles([data.seller]); st.listings.push(mapListing(data)); }
+  }
+  async function fetchThread(id) {
+    const [T, R] = await Promise.all([
+      sb.from("threads").select("*").eq("id", id).maybeSingle(),
+      sb.from("replies").select("*").eq("thread_id", id).order("created_at")
+    ]);
+    fail(T.error); fail(R.error); if (!T.data) return false;
+    await loadProfiles([T.data.author, ...R.data.map((x) => x.author)]);
+    let t = read.thread(id);
+    if (!t) { t = mapThread(T.data); st.threads.push(t); }
+    const before = t.replies.length; t.replies = R.data.map(mapReply);
+    return t.replies.length !== before;
+  }
+  function loadMissing(kind, id) {
+    if (!LIVE || !/^\d+$/.test(id || "") || tried.has("miss" + kind + id)) return false;
+    tried.add("miss" + kind + id); loadingView();
+    (kind === "L" ? fetchListing(id) : fetchThread(id)).catch((err) => console.warn(err)).then(() => {
+      if (location.hash.split("/")[2] === id) route();
+    });
+    return true;
+  }
+
+  const liveDb = {
+    async addListing(d, photos) {
+      const paths = await uploadPhotos("listing-photos", myId(), photos);
+      const { data, error } = await sb.from("listings").insert({
+        kind: d.kind, title: d.title, brand: d.brand, cat: d.cat, cond: d.cond, province: d.province, body: d.body,
+        price: d.kind === "exchange" ? null : d.price, exchange_for: d.kind === "exchange" ? d.exchangeFor : null, photos: paths
+      }).select().single(); fail(error);
+      const l = mapListing(data); st.listings.unshift(l); return l.id;
+    },
+    async markSold(id) { const { error } = await sb.from("listings").update({ sold: true }).eq("id", id); fail(error); read.listing(id).sold = true; },
+    async deleteListing(id) {
+      const l = read.listing(id);
+      const { error } = await sb.from("listings").delete().eq("id", id); fail(error);
+      if (l.paths.length) sb.storage.from("listing-photos").remove(l.paths); // best effort
+      st.listings = st.listings.filter((x) => x.id !== id); st.conversations = st.conversations.filter((c) => c.listing !== id);
+    },
+    async addThread(d) {
+      const { data, error } = await sb.from("threads").insert({ title: d.title, topic: d.topic, brand: d.brand, body: d.body }).select().single(); fail(error);
+      const t = mapThread(data); st.threads.unshift(t); return t.id;
+    },
+    async reply(id, body) {
+      const { data, error } = await sb.from("replies").insert({ thread_id: Number(id), body }).select().single(); fail(error);
+      read.thread(id).replies.push(mapReply(data));
+    },
+    async startConvo(listingId) {
+      const { data: cid, error } = await sb.rpc("start_conversation", { p_listing: Number(listingId) }); fail(error);
+      if (!read.convo(String(cid))) await loadConvos();
+      return String(cid);
+    },
+    async send(cid, body, photos) {
+      const paths = await uploadPhotos("message-photos", `${cid}/${myId()}`, photos);
+      paths.forEach((p, i) => signed.set(p, photos[i])); // show our own copy straight away
+      const { data, error } = await sb.from("messages").insert({ conversation_id: Number(cid), body, photos: paths }).select().single(); fail(error);
+      addMessage(read.convo(cid), mapMsg(data));
+    },
+    async markRead(cid) {
+      const c = read.convo(cid); if (!c) return;
+      if (!c.read) { c.read = true; renderUnread(); }
+      const { error } = await sb.rpc("mark_read", { p_conv: Number(cid) }); fail(error);
+    },
+    async report(type, id, reason) { const { error } = await sb.from("reports").insert({ target_type: type, target_id: Number(id), reason }); fail(error); }
+  };
+  const db = LIVE ? liveDb : demoDb;
+
+  function addMessage(c, m) {
+    if (!c || c.messages.some((x) => x.id != null && x.id === m.id)) return false;
+    c.messages.push(m); c.messages.sort((a, b) => a.at - b.at); return true;
+  }
+
+  /* ---------- Live: who is signed in ---------- */
+  let channel = null;
+  async function setSignedIn(u) {
+    authUser = u;
+    const { data, error } = await sb.from("profiles").select("id,name,province").eq("id", u.id).maybeSingle(); fail(error);
+    me = data || null;
+    if (me) { users.set(me.id, me); await loadConvos(); subscribe(); }
+    renderAccount(); renderUnread();
+  }
+  function setSignedOut() {
+    authUser = null; me = null; st.conversations = []; signed.clear();
+    if (channel) { sb.removeChannel(channel); channel = null; }
+    renderAccount(); renderUnread();
+  }
+  function subscribe() {
+    if (channel) return;
+    // Row-level security means we only ever receive our own conversations' messages.
+    channel = sb.channel("om-messages").on("postgres_changes", { event: "INSERT", schema: "public", table: "messages" }, async ({ new: row }) => {
+      const cid = String(row.conversation_id);
+      // A brand-new conversation: fetching it also brings this message along.
+      const isNew = !read.convo(cid);
+      if (isNew) await loadConvos();
+      const c = read.convo(cid); if (!c) return;
+      const m = mapMsg(row);
+      const added = addMessage(c, m);
+      if (m.from === myId() || (!added && !isNew)) { renderUnread(); refreshMessages(cid); return; }
+      const looking = location.hash === "#/messages/" + cid && document.visibilityState === "visible";
+      if (looking) db.markRead(cid).catch(() => {}); else { c.read = false; toast(`New message from ${user(c.with).name}`); }
+      renderUnread(); refreshMessages(cid);
+    }).subscribe();
+  }
+  // Sent back from the sign-in email (?code=...): continue where they were.
+  function cleanAuthUrl() {
+    if (!ARRIVED) return;
+    if (ARRIVAL.get("error_description")) setTimeout(() => toast(ARRIVAL.get("error_description").replace(/\+/g, " ")), 300);
+    const next = localStorage.getItem("om-next") || "#/market"; localStorage.removeItem("om-next");
+    history.replaceState(null, "", location.pathname + next);
+  }
+  const friendly = (e) => {
+    const m = String((e && e.message) || e || "");
+    if (/fetch|network|Failed to/i.test(m)) return "Couldn't reach the server. Check your connection and try again.";
+    if (/rate limit|too many/i.test(m)) return "Too many tries. Wait a minute and try again.";
+    return m || "Something went wrong. Try again.";
   };
 
   /* =====================================================================
@@ -57,7 +300,7 @@
      ===================================================================== */
   function ago(t) {
     const d = Math.floor((Date.now() - t) / DAY);
-    if (d <= 0) { const h = Math.floor((Date.now() - t) / 3600e3); return h <= 0 ? "just now" : `${h} h ago`; }
+    if (d <= 0) { const h = Math.floor((Date.now() - t) / 3600e3); if (h > 0) return `${h} h ago`; const m = Math.floor((Date.now() - t) / 60e3); return m <= 0 ? "just now" : `${m} min ago`; }
     return d === 1 ? "yesterday" : d < 30 ? `${d} days ago` : new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
   }
   const dateCol = (t) => new Date(t).toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
@@ -72,19 +315,47 @@
     return `<span class="px">${baht(l.price)}</span>`;
   }
   function photo(l, cls = "ph") {
-    if (l.photos && l.photos[0]) return `<img class="${cls}" src="${l.photos[0]}" alt="${esc(l.title)}">`;
+    if (l.photos && l.photos[0]) return `<img class="${cls}" src="${esc(l.photos[0])}" alt="${esc(l.title)}" loading="lazy">`;
     return `<span class="${cls} ph-draw" role="img" aria-label="Sketch of ${esc(S.categories[l.cat] || "item")}, no photo">${ico(l.icon || "other", "ph-ico")}</span>`;
   }
   let toastT;
-  function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), 2800); }
+  function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), 3200); }
   function renderUnread() {
     const n = st.conversations.filter((c) => !c.read).length;
     const b = $("#unread"); b.hidden = !n; b.textContent = n; b.setAttribute("aria-label", `${n} unread`);
+  }
+  function renderAccount() {
+    const a = $("#acct"); if (!LIVE) return;
+    a.hidden = false;
+    a.href = authUser ? "#/account" : "#/signin";
+    $("#acctName").textContent = me ? me.name.split(" ")[0] : authUser ? "Account" : "Sign in";
   }
   const main = $("#main");
   function view(html, title) {
     main.innerHTML = html;
     document.title = (title ? title + " · " : "") + "OutdoorMarketplace";
+  }
+  const here = () => location.hash || "#/market";
+
+  // Pages that need a signed-in person with a name.
+  function gate(what) {
+    if (!LIVE || me) return false;
+    const next = encodeURIComponent(here());
+    view(`
+      <section class="page form-page">
+        <div class="sheet gate">
+          ${ico("user")}
+          <h1>${authUser ? "Choose your name first" : `Sign in to ${esc(what)}`}</h1>
+          <p class="muted">${authUser ? "Pick the name other people will see next to your posts." : "We'll email you a sign-in link. No password needed."}</p>
+          <a class="btn btn-stamp" href="#/${authUser ? "welcome" : "signin"}?next=${next}">${authUser ? "Choose a name" : "Sign in with email"}</a>
+        </div>
+      </section>`, "Sign in");
+    return true;
+  }
+  function needMe() {
+    if (!LIVE || me) return true;
+    location.hash = `#/${authUser ? "welcome" : "signin"}?next=${encodeURIComponent(here())}`;
+    return false;
   }
 
   /* =====================================================================
@@ -133,11 +404,13 @@
     else list.sort((a, b) => b.at - a.at);
     const rows = $("#rows");
     if (!list.length) {
-      rows.innerHTML = `<div class="lg-empty"><p>No entries match. Try another category, or post a <a href="#/post?kind=wanted">Wanted</a> entry so sellers can find you.</p></div>`;
+      rows.innerHTML = st.listings.length
+        ? `<div class="lg-empty"><p>No entries match. Try another category, or post a <a href="#/post?kind=wanted">Wanted</a> entry so sellers can find you.</p></div>`
+        : `<div class="lg-empty"><p>The register is empty. Be the first to sell, swap or ask for something.</p><a class="btn btn-stamp" href="#/post">${ico("pen")}Post an entry</a></div>`;
       return;
     }
     rows.innerHTML = list.map((l) => `
-      <a class="lg-row${l.sold ? " is-sold" : ""}" role="row" href="#/item/${l.id}">
+      <a class="lg-row${l.sold ? " is-sold" : ""}" role="row" href="#/item/${esc(l.id)}">
         <span role="cell" class="c-no">${String(l.no).padStart(3, "0")}</span>
         <span role="cell" class="c-date">${dateCol(l.at)}</span>
         <span role="cell" class="c-item">
@@ -155,16 +428,17 @@
      Listing detail
      ===================================================================== */
   function itemView(id) {
-    const l = db.listing(id);
-    if (!l) return notFound("That entry isn't in the register.");
-    const u = user(l.seller), mine = l.seller === S.me.id;
-    const brandThreads = l.brand && l.brand !== "Any" ? st.threads.filter((t) => t.brand === l.brand) : [];
+    const l = read.listing(id);
+    if (!l) return loadMissing("L", id) || notFound("That entry isn't in the register. It may have been removed.");
+    const u = user(l.seller), mine = !!myId() && l.seller === myId();
+    const brandThreads = l.brand && l.brand !== "Any" ? st.threads.filter((t) => t.brand.toLowerCase() === l.brand.toLowerCase()) : [];
+    const doneWord = l.kind === "wanted" ? "found" : l.kind === "exchange" ? "swapped" : "sold";
     view(`
       <article class="page item">
         <a class="back" href="#/market">${ico("back")}Back to the register</a>
         <div class="entry">
           <div class="entry-media">
-            ${l.photos && l.photos.length ? l.photos.map((p, i) => `<img src="${p}" alt="${esc(l.title)}, photo ${i + 1}">`).join("") : photo(l, "ph-big")}
+            ${l.photos && l.photos.length ? l.photos.map((p, i) => `<img src="${esc(p)}" alt="${esc(l.title)}, photo ${i + 1}">`).join("") : photo(l, "ph-big")}
           </div>
           <div class="entry-text">
             <p class="entry-no">Entry No. ${String(l.no).padStart(3, "0")} · ${ago(l.at)}</p>
@@ -181,16 +455,18 @@
             <p class="entry-body">${esc(l.body)}</p>
             <div class="entry-actions">
               ${mine
-                ? (l.sold ? `<p class="muted">You marked this entry as done.</p>` : `<button type="button" class="btn btn-stamp" data-act="sold" data-id="${l.id}">Mark as ${l.kind === "wanted" ? "found" : l.kind === "exchange" ? "swapped" : "sold"}</button>`)
-                : l.sold ? `<p class="muted">This entry is closed.</p>` : `<a class="btn btn-stamp" href="#/messages/${db.convoFor(l.id).id}">${ico("mail")}Message ${esc(u.name.split(" ")[0])}</a>`}
+                ? (l.sold ? `<p class="muted">You marked this entry as ${doneWord}.</p>` : `<button type="button" class="btn btn-stamp" data-act="sold" data-id="${esc(l.id)}">Mark as ${doneWord}</button>`)
+                : l.sold ? `<p class="muted">This entry is closed.</p>` : `<button type="button" class="btn btn-stamp" data-act="message" data-id="${esc(l.id)}">${ico("mail")}Message ${esc(u.name.split(" ")[0])}</button>`}
               <a class="link" href="#/safety">${ico("shield")}Trading safely</a>
+              ${mine ? `<button type="button" class="link-btn danger" data-act="delete" data-id="${esc(l.id)}">Delete entry</button>`
+                : `<button type="button" class="link-btn quiet" data-act="report" data-type="listing" data-id="${esc(l.id)}">${ico("flag")}Report</button>`}
             </div>
           </div>
         </div>
         ${l.brand && l.brand !== "Any" ? `
         <section class="aside-board" aria-labelledby="bt">
           <h2 id="bt">What the board says about ${esc(l.brand)}</h2>
-          ${brandThreads.length ? `<ul class="mini-threads">${brandThreads.map((t) => `<li><a href="#/thread/${t.id}">${esc(t.title)}</a> <span class="muted">${t.replies.length} replies</span></li>`).join("")}</ul>`
+          ${brandThreads.length ? `<ul class="mini-threads">${brandThreads.map((t) => `<li><a href="#/thread/${esc(t.id)}">${esc(t.title)}</a> <span class="muted">${t.replies.length} ${t.replies.length === 1 ? "reply" : "replies"}</span></li>`).join("")}</ul>`
             : `<p class="muted">No threads about ${esc(l.brand)} yet.</p>`}
           <a class="link" href="#/new-thread?brand=${encodeURIComponent(l.brand)}">${ico("pen")}Start a thread about ${esc(l.brand)}</a>
         </section>` : ""}
@@ -200,7 +476,7 @@
   /* =====================================================================
      Board
      ===================================================================== */
-  const bf = { topic: "all" };
+  const bf = { topic: "all", brand: null };
   function boardView() {
     const brands = [...new Set(st.threads.map((t) => t.brand).filter(Boolean))].sort();
     view(`
@@ -214,34 +490,41 @@
           ${[["all", "All topics"], ...Object.entries(S.boardTopics)].map(([k, v]) => `<button type="button" role="tab" aria-selected="${bf.topic === k}" data-topic="${k}">${v}</button>`).join("")}
         </div>
         <div class="sheet">
-          ${brands.length ? `<p class="brand-line"><span>Brands talked about:</span> ${brands.map((b) => `<button type="button" class="chip" data-brand="${esc(b)}">${esc(b)}</button>`).join("")}</p>` : ""}
+          ${brands.length ? `<p class="brand-line"><span>Brands talked about:</span> ${brands.map((b) => `<button type="button" class="chip" data-brand="${esc(b)}" aria-pressed="${bf.brand === b}">${esc(b)}</button>`).join("")}</p>` : ""}
           <ol class="threads" id="threads"></ol>
         </div>
       </section>`, "Board");
     drawThreads();
-    $$(".dividers button").forEach((b) => b.addEventListener("click", () => { bf.topic = b.dataset.topic; bf.brand = null; $$(".dividers button").forEach((x) => x.setAttribute("aria-selected", String(x === b))); drawThreads(); }));
+    $$(".dividers button").forEach((b) => b.addEventListener("click", () => { bf.topic = b.dataset.topic; bf.brand = null; $$(".dividers button").forEach((x) => x.setAttribute("aria-selected", String(x === b))); $$(".chip[data-brand]").forEach((x) => x.setAttribute("aria-pressed", "false")); drawThreads(); }));
     $$(".chip[data-brand]").forEach((b) => b.addEventListener("click", () => { bf.brand = bf.brand === b.dataset.brand ? null : b.dataset.brand; $$(".chip[data-brand]").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.brand === bf.brand))); drawThreads(); }));
   }
+  const last = (t) => (t.replies.length ? t.replies[t.replies.length - 1].at : t.at);
   function drawThreads() {
-    const list = st.threads.filter((t) => (bf.topic === "all" || t.topic === bf.topic) && (!bf.brand || t.brand === bf.brand))
-      .sort((a, b) => last(b) - last(a));
+    const list = st.threads.filter((t) => (bf.topic === "all" || t.topic === bf.topic) && (!bf.brand || t.brand === bf.brand)).sort((a, b) => last(b) - last(a));
     $("#threads").innerHTML = list.length ? list.map((t) => `
       <li class="th-row">
         <span class="c-no">${String(t.no).padStart(3, "0")}</span>
         <div class="th-main">
-          <a class="th-title" href="#/thread/${t.id}">${esc(t.title)}</a>
+          <a class="th-title" href="#/thread/${esc(t.id)}">${esc(t.title)}</a>
           <span class="th-meta">${esc(S.boardTopics[t.topic])}${t.brand ? ` · <b>${esc(t.brand)}</b>` : ""} · started by ${esc(user(t.author).name)}</span>
         </div>
         <span class="th-count"><b>${t.replies.length}</b> ${t.replies.length === 1 ? "reply" : "replies"}</span>
         <span class="th-last">${ago(last(t))}</span>
       </li>`).join("") : `<li class="lg-empty"><p>No threads here yet. <a href="#/new-thread">Start the first one.</a></p></li>`;
   }
-  const last = (t) => (t.replies.length ? t.replies[t.replies.length - 1].at : t.at);
 
   function threadView(id) {
-    const t = db.thread(id);
-    if (!t) return notFound("That thread isn't on the board.");
-    const forSale = t.brand ? st.listings.filter((l) => l.brand === t.brand && !l.sold) : [];
+    const t = read.thread(id);
+    if (!t) return loadMissing("T", id) || notFound("That thread isn't on the board. It may have been removed.");
+    // Pick up replies posted since the page loaded (keeps a half-written reply).
+    if (LIVE && !tried.has("T" + id)) {
+      tried.add("T" + id);
+      fetchThread(id).then((changed) => {
+        tried.delete("T" + id);
+        if (changed && location.hash.split("/")[2] === id && !($("#replyText") && $("#replyText").value.trim())) route();
+      }).catch(() => tried.delete("T" + id));
+    }
+    const forSale = t.brand ? st.listings.filter((l) => l.brand.toLowerCase() === t.brand.toLowerCase() && !l.sold) : [];
     view(`
       <article class="page thread">
         <a class="back" href="#/board">${ico("back")}Back to the board</a>
@@ -250,26 +533,31 @@
           <h1>${esc(t.title)}</h1>
         </header>
         <ol class="posts">
-          ${[{ author: t.author, body: t.body, at: t.at, first: true }, ...t.replies].map((p, i) => `
-          <li class="post${p.author === S.me.id ? " mine" : ""}">
-            <div class="post-head"><b>${esc(user(p.author).name)}</b><span class="muted">${esc(user(p.author).province)} · ${ago(p.at)}</span><span class="post-n">#${i + 1}</span></div>
+          ${[{ author: t.author, body: t.body, at: t.at }, ...t.replies].map((p, i) => `
+          <li class="post${p.author === myId() ? " mine" : ""}">
+            <div class="post-head"><b>${esc(user(p.author).name)}</b><span class="muted">${esc(user(p.author).province)} · ${ago(p.at)}</span><span class="post-n">#${i + 1}</span>
+              ${p.author !== myId() ? `<button type="button" class="link-btn quiet post-report" data-act="report" data-type="${i ? "reply" : "thread"}" data-id="${esc(i ? p.id : t.id)}" aria-label="Report post ${i + 1}">${ico("flag")}</button>` : ""}</div>
             <p>${esc(p.body)}</p>
           </li>`).join("")}
         </ol>
+        ${LIVE && !me ? `<p class="reply-gate"><a class="btn btn-ghost" href="#/${authUser ? "welcome" : "signin"}?next=${encodeURIComponent(here())}">${ico("user")}Sign in to reply</a></p>` : `
         <form class="reply" id="replyForm">
           <label for="replyText">Add a reply</label>
           <textarea id="replyText" required maxlength="2000" placeholder="Share what you know. Be specific and kind."></textarea>
           <button type="submit" class="btn btn-stamp">${ico("send")}Post reply</button>
-        </form>
+        </form>`}
         ${forSale.length ? `
         <section class="aside-board" aria-labelledby="fs">
           <h2 id="fs">${esc(t.brand)} in the register</h2>
-          <ul class="mini-threads">${forSale.map((l) => `<li><a href="#/item/${l.id}">${esc(l.title)}</a> <span class="muted">${kindLabel[l.kind]} · ${l.kind === "exchange" ? "swap" : baht(l.price)}</span></li>`).join("")}</ul>
+          <ul class="mini-threads">${forSale.map((l) => `<li><a href="#/item/${esc(l.id)}">${esc(l.title)}</a> <span class="muted">${kindLabel[l.kind]} · ${l.kind === "exchange" ? "swap" : baht(l.price)}</span></li>`).join("")}</ul>
         </section>` : ""}
       </article>`, t.title);
-    $("#replyForm").addEventListener("submit", (e) => {
+    $("#replyForm")?.addEventListener("submit", async (e) => {
       e.preventDefault(); const v = $("#replyText").value.trim(); if (!v) return;
-      db.reply(id, v); route(); toast("Reply posted."); requestAnimationFrame(() => $$(".post").slice(-1)[0]?.scrollIntoView({ block: "center", behavior: reduce() ? "auto" : "smooth" }));
+      const btn = e.target.querySelector("button[type=submit]"); btn.disabled = true;
+      try { await db.reply(id, v); } catch (err) { btn.disabled = false; return toast(friendly(err)); }
+      route(); toast("Reply posted.");
+      requestAnimationFrame(() => $$(".post").slice(-1)[0]?.scrollIntoView({ block: "center", behavior: reduce() ? "auto" : "smooth" }));
     });
   }
 
@@ -289,41 +577,65 @@
   }
 
   const MAX_MSG_PHOTOS = 4;
-  const preview = (m) => m.body || (m.photos && m.photos.length > 1 ? `${m.photos.length} photos` : "Photo");
+  const msgPhotos = (m) => (LIVE ? (m.paths || []).map((p) => signed.get(p) || "") : m.photos || []);
+  const preview = (m) => { const n = msgPhotos(m).length; return m.body || (n > 1 ? `${n} photos` : "Photo"); };
+  const lastAt = (c) => (c.messages.length ? c.messages[c.messages.length - 1].at : 0);
   function bubPhotos(m, mi) {
-    if (!m.photos || !m.photos.length) return "";
-    const who = m.from === S.me.id ? "your" : `${user(m.from).name}'s`;
-    return `<div class="bub-ph n${Math.min(m.photos.length, 4)}">${m.photos.map((p, i) =>
-      `<button type="button" data-view="${mi}:${i}" aria-label="Open ${who} photo ${i + 1} of ${m.photos.length}"><img src="${p}" alt=""></button>`).join("")}</div>`;
+    const ph = msgPhotos(m); if (!ph.length) return "";
+    const who = m.from === myId() ? "your" : `${user(m.from).name}'s`;
+    return `<div class="bub-ph n${Math.min(ph.length, 4)}">${ph.map((p, i) => p
+      ? `<button type="button" data-view="${mi}:${i}" aria-label="Open ${esc(who)} photo ${i + 1} of ${ph.length}"><img src="${esc(p)}" alt=""></button>`
+      : `<span class="ph-wait" role="img" aria-label="Photo loading"></span>`).join("")}</div>`;
   }
+  function convoListHtml(cid) {
+    const list = st.conversations.filter((c) => c.messages.length || c.id === cid).sort((a, b) => lastAt(b) - lastAt(a));
+    return list.length ? list.map((x) => { const xl = read.listing(x.listing); return `
+      <a class="convo${x.id === cid ? " on" : ""}${x.read ? "" : " unread"}" href="#/messages/${esc(x.id)}" ${x.id === cid ? 'aria-current="page"' : ""}>
+        <b>${esc(user(x.with).name)}</b><span>${esc(xl ? xl.title : "Listing")}</span>
+        <span class="muted c-prev">${x.messages.length ? esc(preview(x.messages[x.messages.length - 1])) : "No messages yet"}</span>
+      </a>`; }).join("") : `<p class="muted pad">No conversations yet. Open an entry in the register and message the poster.</p>`;
+  }
+  function bubblesHtml(c) {
+    return c.messages.length ? c.messages.map((m, mi) => `<li class="bub${m.from === myId() ? " me" : ""}${msgPhotos(m).length ? " has-ph" : ""}">${bubPhotos(m, mi)}${m.body ? `<p>${esc(m.body)}</p>` : ""}<span>${ago(m.at)}${m.auto ? " · automatic demo reply" : ""}</span></li>`).join("")
+      : `<li class="hint">Say hi and ask about the item. Agree on price, meet-up or shipping here.</li>`;
+  }
+  // Redraw only the list and bubbles so a half-written message and its photos survive.
+  function refreshMessages(cid) {
+    const list = $(".msgs .convos"); if (!list) return;
+    const open = location.hash.split("/")[2];
+    list.innerHTML = convoListHtml(open);
+    const b = $("#bubbles");
+    if (b && open === cid) {
+      const atEnd = b.scrollHeight - b.scrollTop - b.clientHeight < 80;
+      const c = read.convo(cid);
+      b.innerHTML = bubblesHtml(c);
+      if (atEnd) b.scrollTop = b.scrollHeight;
+      keepBottomOnLoad(b);
+      if (LIVE) ensureMsgPhotos(c).then((changed) => changed && refreshMessages(cid)).catch((err) => console.warn("Message photos:", err));
+    }
+  }
+  function keepBottomOnLoad(b) { $$("img", b).forEach((img) => { if (!img.complete) img.addEventListener("load", () => { b.scrollTop = b.scrollHeight; }, { once: true }); }); }
 
   function messagesView(cid) {
-    const list = [...st.conversations].filter((c) => c.messages.length || c.id === cid).sort((a, b) => (b.messages.slice(-1)[0]?.at || 0) - (a.messages.slice(-1)[0]?.at || 0));
-    const c = cid ? db.convo(cid) : null;
-    if (c) { c.read = true; save(); renderUnread(); }
-    const l = c && db.listing(c.listing);
+    if (gate("read and send messages")) return;
+    const c = cid ? read.convo(cid) : null;
+    if (cid && !c) return notFound("That conversation isn't here. It may have been removed with its entry.");
+    if (c) db.markRead(c.id).then(renderUnread).catch(() => {});
+    const l = c && read.listing(c.listing);
     view(`
       <section class="page msgs${c ? " has-convo" : ""}" aria-labelledby="msgTitle">
         <div class="page-head"><h1 id="msgTitle">Messages</h1><p>Private between you and the other person. Nobody else can read them.</p></div>
         <div class="msg-wrap">
-          <nav class="convos" aria-label="Conversations">
-            ${list.length ? list.map((x) => { const xl = db.listing(x.listing); return `
-              <a class="convo${x.id === cid ? " on" : ""}${x.read ? "" : " unread"}" href="#/messages/${x.id}" ${x.id === cid ? 'aria-current="page"' : ""}>
-                <b>${esc(user(x.with).name)}</b><span>${esc(xl ? xl.title : "Listing")}</span>
-                <span class="muted c-prev">${x.messages.length ? esc(preview(x.messages.slice(-1)[0])) : "No messages yet"}</span>
-              </a>`; }).join("") : `<p class="muted pad">No conversations yet. Open an entry in the register and message the poster.</p>`}
-          </nav>
+          <nav class="convos" aria-label="Conversations">${convoListHtml(cid)}</nav>
           <div class="convo-pane">
             ${c ? `
               <div class="cv-head">
                 <a class="back cv-back" href="#/messages">${ico("back")}All messages</a>
-                <div><b>${esc(user(c.with).name)}</b> about <a href="#/item/${l.id}">${esc(l.title)}</a></div>
-                ${stamp(l)}
+                <div><b>${esc(user(c.with).name)}</b> about ${l ? `<a href="#/item/${esc(l.id)}">${esc(l.title)}</a>` : "an entry"}</div>
+                ${l ? stamp(l) : ""}
+                ${LIVE ? `<button type="button" class="link-btn quiet" data-act="report" data-type="conversation" data-id="${esc(c.id)}">${ico("flag")}Report</button>` : ""}
               </div>
-              <ol class="bubbles" id="bubbles">
-                ${c.messages.length ? c.messages.map((m, mi) => `<li class="bub${m.from === S.me.id ? " me" : ""}${m.photos && m.photos.length ? " has-ph" : ""}">${bubPhotos(m, mi)}${m.body ? `<p>${esc(m.body)}</p>` : ""}<span>${ago(m.at)}${m.auto ? " · automatic demo reply" : ""}</span></li>`).join("")
-                  : `<li class="hint">Say hi and ask about the item. Agree on price, meet-up or shipping here.</li>`}
-              </ol>
+              <ol class="bubbles" id="bubbles">${bubblesHtml(c)}</ol>
               <div class="msg-warn" id="msgWarn">
                 ${ico("shield")}
                 <p><b>Never send passwords, OTP codes or card details here, not even as a photo.</b> <span class="warn-more">We will never ask for them, and nobody you trade with needs them. <a href="#/safety">Trading safely</a></span>
@@ -354,67 +666,75 @@
           <button type="button" class="viewer-x" id="viewerX" aria-label="Close photo">${ico("close")}</button>
         </dialog>
       </section>`, "Messages");
-    if (c) {
-      const b = $("#bubbles"); b.scrollTop = b.scrollHeight;
-      const ta = $("#msgText");
-      const form = $("#composer");
-      const submit = () => (form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event("submit", { cancelable: true })));
-      ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
-      const alertBox = $("#msgAlert");
-      // Photos waiting to be sent with the next message
-      const att = [];
-      const drawAtt = (note = "") => {
-        $("#att").hidden = !att.length && !note;
-        $("#attThumbs").innerHTML = att.map((p, i) => `<span class="thumb"><img src="${p}" alt="Photo ${i + 1} to send"><button type="button" data-rm="${i}" aria-label="Remove photo ${i + 1}">${ico("close")}</button></span>`).join("");
-        $("#attNote").textContent = note || (att.length ? `${att.length} of ${MAX_MSG_PHOTOS} photos. Add a note or press Send.` : "");
-      };
-      $("#msgPhotos").addEventListener("change", async (e) => {
-        const files = [...e.target.files].filter((f) => f.type.startsWith("image/")); e.target.value = "";
-        const room = MAX_MSG_PHOTOS - att.length;
-        for (const file of files.slice(0, room)) { const d = await shrink(file); if (d) att.push(d); }
-        drawAtt(files.length > room ? `Up to ${MAX_MSG_PHOTOS} photos per message. Send these, then add more.` : "");
-        ta.focus();
-      });
-      $("#attThumbs").addEventListener("click", (e) => { const x = e.target.closest("[data-rm]"); if (!x) return; att.splice(+x.dataset.rm, 1); drawAtt(); });
-      const sendNow = (v) => { db.send(c.id, v, att.slice()); route(); $("#msgText")?.focus(); };
-      form.addEventListener("submit", (e) => {
-        e.preventDefault(); const v = ta.value.trim(); if (!v && !att.length) { ta.focus(); return; }
-        const risk = v && sensitive(v);
-        if (risk && alertBox.hidden) {
-          $("#msgAlertText").textContent = `This message mentions ${risk}. Never share one here: nobody you trade with needs it, and we never ask for it. If someone asked you for it, it's a scam: stop trading with them.`;
-          alertBox.hidden = false; alertBox.querySelector("[data-alert=edit]").focus(); return;
-        }
-        sendNow(v);
-      });
-      ta.addEventListener("input", () => { alertBox.hidden = true; });
-      alertBox.addEventListener("click", (e) => {
-        const act = e.target.closest("[data-alert]")?.dataset.alert; if (!act) return;
-        if (act === "edit") { alertBox.hidden = true; ta.focus(); }
-        if (act === "send") { const v = ta.value.trim(); if (v || att.length) sendNow(v); }
-      });
-      if (matchMedia("(min-width: 761px)").matches) ta.focus({ preventScroll: true });
-      // Images decode after render: keep the newest message in view.
-      $$("#bubbles img").forEach((img) => { if (!img.complete) img.addEventListener("load", () => { b.scrollTop = b.scrollHeight; }, { once: true }); });
-      // Full-size photo viewer
-      const viewer = $("#viewer"); let opener = null;
-      const closeViewer = () => { if (viewer.open) viewer.close(); };
-      b.addEventListener("click", (e) => {
-        const btn = e.target.closest("[data-view]"); if (!btn) return;
-        const [mi, pi] = btn.dataset.view.split(":").map(Number);
-        $("#viewerImg").src = c.messages[mi].photos[pi]; $("#viewerImg").alt = btn.getAttribute("aria-label").replace(/^Open /, "");
-        opener = btn;
-        if (viewer.showModal) viewer.showModal(); else window.open(c.messages[mi].photos[pi]);
-      });
-      $("#viewerX").addEventListener("click", closeViewer);
-      viewer.addEventListener("click", (e) => { if (e.target === viewer) closeViewer(); });
-      viewer.addEventListener("close", () => opener?.focus());
-    }
+    if (!c) return;
+    const b = $("#bubbles"); b.scrollTop = b.scrollHeight; keepBottomOnLoad(b);
+    if (LIVE) ensureMsgPhotos(c).then((changed) => changed && refreshMessages(c.id)).catch((err) => console.warn("Message photos:", err));
+    const ta = $("#msgText"), form = $("#composer"), sendBtn = form.querySelector("button[type=submit]");
+    const submit = () => (form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event("submit", { cancelable: true })));
+    ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    const alertBox = $("#msgAlert");
+    // Photos waiting to be sent with the next message
+    const att = [];
+    const drawAtt = (note = "") => {
+      $("#att").hidden = !att.length && !note;
+      $("#attThumbs").innerHTML = att.map((p, i) => `<span class="thumb"><img src="${esc(p)}" alt="Photo ${i + 1} to send"><button type="button" data-rm="${i}" aria-label="Remove photo ${i + 1}">${ico("close")}</button></span>`).join("");
+      $("#attNote").textContent = note || (att.length ? `${att.length} of ${MAX_MSG_PHOTOS} photos. Add a note or press Send.` : "");
+    };
+    $("#msgPhotos").addEventListener("change", async (e) => {
+      const files = [...e.target.files].filter((f) => f.type.startsWith("image/")); e.target.value = "";
+      const room = MAX_MSG_PHOTOS - att.length;
+      for (const file of files.slice(0, room)) { const d = await shrink(file); if (d) att.push(d); }
+      drawAtt(files.length > room ? `Up to ${MAX_MSG_PHOTOS} photos per message. Send these, then add more.` : "");
+      ta.focus();
+    });
+    $("#attThumbs").addEventListener("click", (e) => { const x = e.target.closest("[data-rm]"); if (!x) return; att.splice(+x.dataset.rm, 1); drawAtt(); });
+    let sending = false;
+    const sendNow = async (v) => {
+      if (sending) return; sending = true; sendBtn.disabled = true; alertBox.hidden = true;
+      try {
+        await db.send(c.id, v, att.slice());
+        ta.value = ""; att.length = 0; drawAtt();
+        b.scrollTop = b.scrollHeight; refreshMessages(c.id); b.scrollTop = b.scrollHeight;
+      } catch (err) { toast(friendly(err)); }
+      sending = false; sendBtn.disabled = false; ta.focus();
+    };
+    form.addEventListener("submit", (e) => {
+      e.preventDefault(); const v = ta.value.trim(); if (!v && !att.length) { ta.focus(); return; }
+      const risk = v && sensitive(v);
+      if (risk && alertBox.hidden) {
+        $("#msgAlertText").textContent = `This message mentions ${risk}. Never share one here: nobody you trade with needs it, and we never ask for it. If someone asked you for it, it's a scam: stop trading with them.`;
+        alertBox.hidden = false; alertBox.querySelector("[data-alert=edit]").focus(); return;
+      }
+      sendNow(v);
+    });
+    ta.addEventListener("input", () => { alertBox.hidden = true; });
+    alertBox.addEventListener("click", (e) => {
+      const act = e.target.closest("[data-alert]")?.dataset.alert; if (!act) return;
+      if (act === "edit") { alertBox.hidden = true; ta.focus(); }
+      if (act === "send") { const v = ta.value.trim(); if (v || att.length) sendNow(v); }
+    });
+    if (matchMedia("(min-width: 761px)").matches) ta.focus({ preventScroll: true });
+    // Full-size photo viewer
+    const viewer = $("#viewer"); let opener = null;
+    const closeViewer = () => { if (viewer.open) viewer.close(); };
+    b.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-view]"); if (!btn) return;
+      const [mi, pi] = btn.dataset.view.split(":").map(Number);
+      const src = msgPhotos(c.messages[mi])[pi]; if (!src) return;
+      $("#viewerImg").src = src; $("#viewerImg").alt = btn.getAttribute("aria-label").replace(/^Open /, "");
+      opener = btn;
+      if (viewer.showModal) viewer.showModal(); else window.open(src);
+    });
+    $("#viewerX").addEventListener("click", closeViewer);
+    viewer.addEventListener("click", (e) => { if (e.target === viewer) closeViewer(); });
+    viewer.addEventListener("close", () => opener?.focus());
   }
 
   /* =====================================================================
      Post an entry
      ===================================================================== */
   function postView(params) {
+    if (gate("post an entry")) return;
     const kind = ["sell", "wanted", "exchange"].includes(params.get("kind")) ? params.get("kind") : "sell";
     view(`
       <section class="page form-page" aria-labelledby="pTitle">
@@ -424,7 +744,7 @@
           <fieldset class="kinds"><legend>What kind of entry?</legend>
             ${["sell", "wanted", "exchange"].map((k) => `<label><input type="radio" name="kind" value="${k}" ${k === kind ? "checked" : ""}><span class="stamp stamp-${k}">${kindLabel[k]}</span></label>`).join("")}
           </fieldset>
-          <label class="fld"><span>Title</span><input name="title" required maxlength="80" placeholder="e.g. 2-person tent, used 3 nights"></label>
+          <label class="fld"><span>Title</span><input name="title" required minlength="3" maxlength="80" placeholder="e.g. 2-person tent, used 3 nights"></label>
           <div class="two">
             <label class="fld"><span>Brand</span><input name="brand" required maxlength="40" placeholder="e.g. Naturehike, or Any" list="brandList"></label>
             <label class="fld"><span>Category</span><select name="cat" required>${Object.entries(S.categories).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></label>
@@ -432,13 +752,13 @@
           <datalist id="brandList">${[...new Set(st.listings.map((l) => l.brand))].map((b) => `<option value="${esc(b)}">`).join("")}</datalist>
           <div class="two">
             <label class="fld"><span>Condition</span><select name="cond" required>${S.conditions.map((c) => `<option>${c}</option>`).join("")}</select></label>
-            <label class="fld"><span>Province</span><select name="province" required>${S.provinces.map((p) => `<option ${p === S.me.province ? "selected" : ""}>${p}</option>`).join("")}</select></label>
+            <label class="fld"><span>Province</span><select name="province" required>${S.provinces.map((p) => `<option ${p === (me ? me.province : "Bangkok") ? "selected" : ""}>${p}</option>`).join("")}</select></label>
           </div>
-          <label class="fld" data-for="price"><span id="priceLabel">Price (฿)</span><input name="price" type="number" inputmode="numeric" min="0" step="10" placeholder="0"></label>
+          <label class="fld" data-for="price"><span id="priceLabel">Price (฿)</span><input name="price" type="number" inputmode="numeric" min="1" step="1" placeholder="0"></label>
           <label class="fld" data-for="exchange"><span>Swap for</span><input name="exchangeFor" maxlength="80" placeholder="e.g. same shoe in EU 42, or a sleeping pad"></label>
           <label class="fld"><span>Details</span><textarea name="body" required maxlength="1500" placeholder="How much it's been used, any marks or repairs, what's included, meet-up or shipping."></textarea></label>
           <div class="fld"><span>Photos (up to 4)</span>
-            <label class="drop"><input type="file" id="photos" accept="image/*" multiple>${ico("camera")}<span>Add photos</span><small>Saved in this browser only during the demo</small></label>
+            <label class="drop"><input type="file" id="photos" accept="image/*" multiple>${ico("camera")}<span>Add photos</span><small>${LIVE ? "Anyone can see listing photos. Don't show your address or documents." : "Saved in this browser only during the demo"}</small></label>
             <div class="thumbs" id="thumbs"></div>
           </div>
           <p class="form-err" id="formErr" role="alert"></p>
@@ -453,57 +773,157 @@
       $("#priceLabel").textContent = k === "wanted" ? "Budget, up to (฿)" : "Price (฿)";
     };
     f.addEventListener("change", (e) => { if (e.target.name === "kind") sync(); }); sync();
+    const drawThumbs = () => { $("#thumbs").innerHTML = photos.map((p, i) => `<span class="thumb"><img src="${esc(p)}" alt="Photo ${i + 1}"><button type="button" data-rm="${i}" aria-label="Remove photo ${i + 1}">${ico("close")}</button></span>`).join(""); };
     $("#photos").addEventListener("change", async (e) => {
-      for (const file of [...e.target.files].slice(0, 4 - photos.length)) photos.push(await shrink(file));
-      $("#thumbs").innerHTML = photos.map((p, i) => `<span class="thumb"><img src="${p}" alt="Photo ${i + 1}"><button type="button" data-rm="${i}" aria-label="Remove photo ${i + 1}">${ico("close")}</button></span>`).join("");
-      e.target.value = "";
+      for (const file of [...e.target.files].slice(0, 4 - photos.length)) { const d = await shrink(file); if (d) photos.push(d); }
+      drawThumbs(); e.target.value = "";
     });
-    $("#thumbs").addEventListener("click", (e) => { const b = e.target.closest("[data-rm]"); if (!b) return; photos.splice(+b.dataset.rm, 1); b.parentElement.remove(); $$("#thumbs [data-rm]").forEach((x, i) => (x.dataset.rm = i)); });
-    f.addEventListener("submit", (e) => {
+    $("#thumbs").addEventListener("click", (e) => { const b = e.target.closest("[data-rm]"); if (!b) return; photos.splice(+b.dataset.rm, 1); drawThumbs(); });
+    f.addEventListener("submit", async (e) => {
       e.preventDefault();
       const d = Object.fromEntries(new FormData(f)); const k = d.kind;
       const miss = [];
-      if (!d.title.trim()) miss.push("a title"); if (!d.brand.trim()) miss.push("a brand (or 'Any')"); if (!d.body.trim()) miss.push("some details");
+      if (d.title.trim().length < 3) miss.push("a title"); if (!d.brand.trim()) miss.push("a brand (or 'Any')"); if (!d.body.trim()) miss.push("some details");
       if (k !== "exchange" && !(Number(d.price) > 0)) miss.push(k === "wanted" ? "a budget" : "a price");
       if (k === "exchange" && !d.exchangeFor.trim()) miss.push("what you'd swap for");
       if (miss.length) { $("#formErr").textContent = "Please add " + (miss.length > 1 ? miss.slice(0, -1).join(", ") + " and " + miss.slice(-1)[0] : miss[0]) + "."; f.querySelector(":invalid, input[name=title]")?.focus(); return; }
-      const icons = { shelter: "tent", packs: "pack", footwear: "shoe", clothing: "jacket", climbing: "draw", cooking: "stove", sleep: "bag", lights: "lamp", other: "other" };
-      const id = db.addListing({ kind: k, title: d.title.trim(), brand: d.brand.trim(), cat: d.cat, cond: d.cond, province: d.province,
-        price: k === "exchange" ? 0 : Number(d.price), exchangeFor: d.exchangeFor?.trim(), body: d.body.trim(), photos, icon: icons[d.cat] });
-      location.hash = "#/item/" + id;
-      sessionStorage.setItem("om-stamp", id);
+      const btn = f.querySelector("button[type=submit]"); btn.disabled = true; $("#formErr").textContent = LIVE ? "Saving…" : "";
+      try {
+        const id = await db.addListing({ kind: k, title: d.title.trim(), brand: d.brand.trim(), cat: d.cat, cond: d.cond, province: d.province,
+          price: k === "exchange" ? 0 : Math.round(Number(d.price)), exchangeFor: (d.exchangeFor || "").trim(), body: d.body.trim() }, photos);
+        sessionStorage.setItem("om-stamp", id);
+        location.hash = "#/item/" + id;
+      } catch (err) { btn.disabled = false; $("#formErr").textContent = friendly(err); }
     });
   }
   function shrink(file) {
     return new Promise((res) => {
       const img = new Image(), url = URL.createObjectURL(file);
-      img.onload = () => { const s = Math.min(1, 720 / Math.max(img.width, img.height)); const c = document.createElement("canvas"); c.width = img.width * s; c.height = img.height * s; c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); res(c.toDataURL("image/jpeg", 0.72)); };
-      img.onerror = () => res(""); img.src = url;
+      img.onload = () => { const s = Math.min(1, 1024 / Math.max(img.width, img.height)); const c = document.createElement("canvas"); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); res(c.toDataURL("image/jpeg", 0.75)); };
+      img.onerror = () => { URL.revokeObjectURL(url); res(""); }; img.src = url;
     });
   }
 
   function newThreadView(params) {
+    if (gate("start a thread")) return;
     const brand = params.get("brand") || "";
     view(`
       <section class="page form-page" aria-labelledby="ntTitle">
         <a class="back" href="#/board">${ico("back")}Back to the board</a>
         <div class="page-head"><h1 id="ntTitle">Start a thread</h1><p>Ask a question or share what you know. Name the brand so people can find it from listings.</p></div>
         <form class="sheet form" id="ntForm">
-          <label class="fld"><span>Title</span><input name="title" required maxlength="120" placeholder="e.g. Are these trail shoes true to size?"></label>
+          <label class="fld"><span>Title</span><input name="title" required minlength="3" maxlength="120" placeholder="e.g. Are these trail shoes true to size?"></label>
           <div class="two">
             <label class="fld"><span>Topic</span><select name="topic">${Object.entries(S.boardTopics).map(([k, v]) => `<option value="${k}" ${brand && k === "brands" ? "selected" : ""}>${v}</option>`).join("")}</select></label>
             <label class="fld"><span>Brand (optional)</span><input name="brand" maxlength="40" value="${esc(brand)}" placeholder="e.g. Salomon"></label>
           </div>
           <label class="fld"><span>Your post</span><textarea name="body" required maxlength="3000" placeholder="Give enough detail for people to answer well."></textarea></label>
+          <p class="form-err" id="ntErr" role="alert"></p>
           <button type="submit" class="btn btn-stamp btn-wide">${ico("pen")}Post thread</button>
         </form>
       </section>`, "Start a thread");
-    $("#ntForm").addEventListener("submit", (e) => {
+    $("#ntForm").addEventListener("submit", async (e) => {
       e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
-      if (!d.title.trim() || !d.body.trim()) return e.target.reportValidity();
-      location.hash = "#/thread/" + db.addThread({ title: d.title.trim(), topic: d.topic, brand: d.brand.trim(), body: d.body.trim() });
-      toast("Thread posted.");
+      if (d.title.trim().length < 3 || !d.body.trim()) return e.target.reportValidity();
+      const btn = e.target.querySelector("button[type=submit]"); btn.disabled = true;
+      try {
+        const id = await db.addThread({ title: d.title.trim(), topic: d.topic, brand: d.brand.trim(), body: d.body.trim() });
+        location.hash = "#/thread/" + id; toast("Thread posted.");
+      } catch (err) { btn.disabled = false; $("#ntErr").textContent = friendly(err); }
     });
+  }
+
+  /* =====================================================================
+     Accounts (live only)
+     ===================================================================== */
+  function signinView(params) {
+    if (!LIVE) { location.hash = "#/market"; return; }
+    const next = params.get("next") || "#/market";
+    if (authUser) { location.hash = me ? next : "#/welcome?next=" + encodeURIComponent(next); return; }
+    view(`
+      <section class="page form-page" aria-labelledby="siTitle">
+        <div class="page-head"><h1 id="siTitle">Sign in</h1><p>New here? This also creates your account. We'll email you a link, so there's no password to remember.</p></div>
+        <form class="sheet form" id="siForm">
+          <label class="fld"><span>Email</span><input type="email" name="email" required autocomplete="email" inputmode="email" placeholder="you@example.com"></label>
+          <p class="form-err" id="siErr" role="alert"></p>
+          <button type="submit" class="btn btn-stamp btn-wide">${ico("mail")}Email me a sign-in link</button>
+        </form>
+        <form class="sheet form" id="codeForm" hidden>
+          <p><b>Check your email.</b> We sent a link to <b id="siEmail"></b>. Open it on this device to sign in.</p>
+          <p class="muted">Opened the email on another device or app? Type the code from the email here instead.</p>
+          <label class="fld"><span>Code from the email</span><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10" placeholder="123456"></label>
+          <p class="form-err" id="codeErr" role="alert"></p>
+          <button type="submit" class="btn btn-stamp btn-wide">Sign in with code</button>
+          <button type="button" class="link-btn" id="siAgain">Use a different email</button>
+        </form>
+        <p class="muted small">By signing in you agree to keep trades honest and to follow <a href="#/safety">Trading safely</a>.</p>
+      </section>`, "Sign in");
+    let email = "";
+    $("#siForm").addEventListener("submit", async (e) => {
+      e.preventDefault(); email = e.target.email.value.trim(); if (!email) return;
+      const btn = e.target.querySelector("button"); btn.disabled = true; $("#siErr").textContent = "";
+      localStorage.setItem("om-next", next);
+      const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } });
+      btn.disabled = false;
+      if (error) { $("#siErr").textContent = friendly(error); return; }
+      $("#siEmail").textContent = email; $("#siForm").hidden = true; $("#codeForm").hidden = false; $("#codeForm input").focus();
+    });
+    $("#siAgain").addEventListener("click", () => { $("#codeForm").hidden = true; $("#siForm").hidden = false; $("#siForm input").focus(); });
+    $("#codeForm").addEventListener("submit", async (e) => {
+      e.preventDefault(); const token = e.target.code.value.replace(/\s/g, ""); if (!token) return;
+      const btn = e.target.querySelector("button[type=submit]"); btn.disabled = true; $("#codeErr").textContent = "";
+      const { error } = await sb.auth.verifyOtp({ email, token, type: "email" });
+      btn.disabled = false;
+      if (error) { $("#codeErr").textContent = /expired|invalid/i.test(error.message) ? "That code didn't work. Check it, or ask for a new link." : friendly(error); return; }
+      // onAuthStateChange takes it from here, and sends them back to "om-next".
+    });
+  }
+
+  function profileForm(title, intro, btnLabel) {
+    return `
+      <section class="page form-page" aria-labelledby="pfTitle">
+        <div class="page-head"><h1 id="pfTitle">${title}</h1><p>${intro}</p></div>
+        <form class="sheet form" id="pfForm">
+          <label class="fld"><span>Your name on OutdoorMarketplace</span><input name="name" required minlength="2" maxlength="40" value="${esc(me ? me.name : "")}" placeholder="e.g. Ploy, or Ploy K."></label>
+          <label class="fld"><span>Province</span><select name="province">${S.provinces.map((p) => `<option ${p === (me ? me.province : "Bangkok") ? "selected" : ""}>${p}</option>`).join("")}</select></label>
+          <p class="muted small">Your name and province are public. Your email is never shown.</p>
+          <p class="form-err" id="pfErr" role="alert"></p>
+          <button type="submit" class="btn btn-stamp btn-wide">${btnLabel}</button>
+        </form>`;
+  }
+  async function saveProfile(form) {
+    const name = form.name.value.trim(), province = form.province.value;
+    if (name.length < 2) { $("#pfErr").textContent = "Your name needs at least 2 letters."; return false; }
+    const btn = form.querySelector("button[type=submit]"); btn.disabled = true;
+    const q = me ? sb.from("profiles").update({ name, province }).eq("id", me.id) : sb.from("profiles").insert({ id: authUser.id, name, province });
+    const { data, error } = await q.select("id,name,province").single();
+    btn.disabled = false;
+    if (error) { $("#pfErr").textContent = friendly(error); return false; }
+    const first = !me; me = data; users.set(me.id, me); renderAccount();
+    if (first) { await loadConvos().catch(() => {}); subscribe(); renderUnread(); }
+    return true;
+  }
+  function welcomeView(params) {
+    if (!LIVE) { location.hash = "#/market"; return; }
+    if (!authUser) { location.hash = "#/signin"; return; }
+    const next = params.get("next") || "#/market";
+    if (me) { location.hash = next; return; }
+    view(profileForm("Welcome", "Choose the name people will see next to your entries, threads and messages.", "Save and continue") + `</section>`, "Welcome");
+    $("#pfForm input").focus();
+    $("#pfForm").addEventListener("submit", async (e) => { e.preventDefault(); if (await saveProfile(e.target)) { toast(`Welcome, ${me.name}.`); location.hash = next; } });
+  }
+  function accountView() {
+    if (!LIVE) { location.hash = "#/market"; return; }
+    if (gate("see your account")) return;
+    const mine = st.listings.filter((l) => l.seller === me.id);
+    view(profileForm("Your account", `Signed in as <b>${esc(authUser.email || "")}</b>.`, "Save changes") + `
+        <section class="aside-board" aria-labelledby="myTitle">
+          <h2 id="myTitle">Your entries</h2>
+          ${mine.length ? `<ul class="mini-threads">${mine.map((l) => `<li><a href="#/item/${esc(l.id)}">${esc(l.title)}</a> <span class="muted">${l.sold ? "Closed" : kindLabel[l.kind]}</span></li>`).join("")}</ul>` : `<p class="muted">You haven't posted anything yet.</p>`}
+        </section>
+        <p class="signout"><button type="button" class="btn btn-ghost" data-act="signout">Sign out</button></p>
+      </section>`, "Your account");
+    $("#pfForm").addEventListener("submit", async (e) => { e.preventDefault(); if (await saveProfile(e.target)) { toast("Saved."); route(); } });
   }
 
   function safetyView() {
@@ -519,11 +939,16 @@
           <li><b>Never pay a deposit</b> to someone who pushes you to hurry or wants payment outside Thailand.</li>
           <li><b>Safety gear</b> (ropes, harnesses, slings, helmets): ask about its age and history. Many climbers won't buy these used at all.</li>
           <li><b>Be honest</b> about condition. The register works because people tell the truth.</li>
+          <li><b>See something wrong?</b> Use <b>Report</b> on the entry, post or conversation. Reports go to the people who run the site.</li>
         </ol>
       </article>`, "Trading safely");
   }
 
   function notFound(msg) { view(`<section class="page"><div class="lg-empty"><p>${esc(msg)}</p><a class="btn btn-ghost" href="#/market">Go to the register</a></div></section>`, "Not found"); }
+  function loadingView() { view(`<section class="page"><div class="lg-empty" aria-busy="true"><p>Opening the register…</p></div></section>`, ""); }
+  function errorView() {
+    view(`<section class="page"><div class="lg-empty"><p>Couldn't load the register. Check your connection and try again.</p><button type="button" class="btn btn-ghost" data-act="retry">Try again</button></div></section>`, "Offline");
+  }
 
   /* =====================================================================
      Router
@@ -532,7 +957,9 @@
     const [path, qs] = (location.hash.slice(1) || "/market").split("?");
     const p = path.split("/").filter(Boolean), params = new URLSearchParams(qs || "");
     const top = p[0] || "market";
-    $$("[data-nav]").forEach((a) => a.toggleAttribute("aria-current", a.dataset.nav === (top === "item" ? "market" : top === "thread" || top === "new-thread" ? "board" : top)));
+    const navKey = top === "item" ? "market" : top === "thread" || top === "new-thread" ? "board" : top === "signin" || top === "welcome" ? "account" : top;
+    $$("[data-nav]").forEach((a) => a.toggleAttribute("aria-current", a.dataset.nav === navKey));
+    if (!ready) return bootError ? errorView() : loadingView();
     if (top === "market") marketView();
     else if (top === "item") itemView(p[1]);
     else if (top === "board") boardView();
@@ -541,9 +968,16 @@
     else if (top === "post") postView(params);
     else if (top === "new-thread") newThreadView(params);
     else if (top === "safety") safetyView();
+    else if (top === "signin") signinView(params);
+    else if (top === "welcome") welcomeView(params);
+    else if (top === "account") accountView();
     else notFound("That page isn't here.");
     const fresh = sessionStorage.getItem("om-stamp");
     if (fresh && top === "item" && p[1] === fresh) { sessionStorage.removeItem("om-stamp"); $(".stamp-big")?.classList.add("press"); toast("Your entry is in the register."); }
+    // Live: pick up other people's new posts when coming back to a list after a while.
+    if (LIVE && (top === "market" || top === "board") && Date.now() - loadedAt > 60e3) {
+      loadPublic().then(() => { if ((location.hash.split("/")[1] || "market") === top) { const y = scrollY; route(); scrollTo(0, y); } }).catch(() => {});
+    }
   }
   let lastTop = null;
   window.addEventListener("hashchange", () => {
@@ -553,12 +987,88 @@
     lastTop = top;
   });
 
-  document.addEventListener("click", (e) => {
-    const a = e.target.closest("[data-act]"); if (!a) return;
-    if (a.dataset.act === "sold") { db.markSold(a.dataset.id); route(); $(".stamp-big")?.classList.add("press"); toast("Entry closed. Thanks for keeping the register tidy."); }
-    if (a.dataset.act === "reset-demo") { if (confirm("Reset the demo? Your posts and messages in this browser will be cleared.")) { db.reset(); location.hash = "#/market"; route(); toast("Demo reset."); } }
+  /* ---------- Report dialog ---------- */
+  const dlg = $("#reportDlg"); let reportTarget = null;
+  function openReport(type, id) {
+    if (!needMe()) return;
+    reportTarget = { type, id }; $("#reportForm").reset(); $("#reportErr").textContent = "";
+    dlg.showModal ? dlg.showModal() : dlg.setAttribute("open", "");
+  }
+  $("#reportCancel").addEventListener("click", () => dlg.close());
+  $("#reportForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const reason = e.target.reason.value.trim();
+    if (reason.length < 3) { $("#reportErr").textContent = "Tell us a little about what's wrong."; return; }
+    const btn = e.target.querySelector("button[type=submit]"); btn.disabled = true;
+    try { await db.report(reportTarget.type, reportTarget.id, reason); dlg.close(); toast(LIVE ? "Thanks. Your report was sent." : "Thanks. (Demo: reports aren't sent anywhere.)"); }
+    catch (err) { $("#reportErr").textContent = friendly(err); }
+    btn.disabled = false;
   });
 
-  renderUnread();
-  route();
+  document.addEventListener("click", async (e) => {
+    const a = e.target.closest("[data-act]"); if (!a) return;
+    const act = a.dataset.act;
+    try {
+      if (act === "sold") { a.disabled = true; await db.markSold(a.dataset.id); route(); $(".stamp-big")?.classList.add("press"); toast("Entry closed. Thanks for keeping the register tidy."); }
+      if (act === "delete") {
+        if (!confirm("Delete this entry? Its messages will be deleted too. This can't be undone.")) return;
+        a.disabled = true; await db.deleteListing(a.dataset.id); location.hash = "#/market"; toast("Entry deleted.");
+      }
+      if (act === "message") { if (!needMe()) return; a.disabled = true; location.hash = "#/messages/" + (await db.startConvo(a.dataset.id)); }
+      if (act === "report") openReport(a.dataset.type, a.dataset.id);
+      if (act === "signout") { await sb.auth.signOut(); location.hash = "#/market"; toast("Signed out."); }
+      if (act === "retry") boot();
+      if (act === "reset-demo" && !LIVE) { if (confirm("Reset the demo? Your posts and messages in this browser will be cleared.")) { db.reset(); location.hash = "#/market"; route(); toast("Demo reset."); } }
+    } catch (err) { a.disabled = false; toast(friendly(err)); }
+  });
+
+  /* =====================================================================
+     Start
+     ===================================================================== */
+  async function boot() {
+    bootError = null; ready = false; route();
+    try {
+      // getSession waits for Supabase to finish reading any ?code= from the
+      // sign-in link; only then is it safe to tidy the address bar.
+      const { data: { session } } = await sb.auth.getSession();
+      cleanAuthUrl();
+      await loadPublic();
+      if (session) await setSignedIn(session.user); else renderAccount();
+      ready = true;
+    } catch (err) { bootError = err; console.error(err); }
+    route();
+    if (ready && authUser && !me && !/^#\/(welcome|signin)/.test(here())) location.hash = "#/welcome?next=" + encodeURIComponent(here());
+  }
+
+  if (LIVE) {
+    $("#demoNote").hidden = true;
+    renderAccount();
+    sb.auth.onAuthStateChange((event, session) => {
+      // Don't call Supabase inside this callback directly (it can deadlock); hop out first.
+      setTimeout(async () => {
+        try {
+          // While starting up, boot() handles the session itself (including a
+          // sign-in link that just landed), so only react once the page is ready.
+          if (!ready) return;
+          if (event === "SIGNED_IN" && session && (!authUser || authUser.id !== session.user.id)) {
+            await setSignedIn(session.user);
+            const next = localStorage.getItem("om-next"); localStorage.removeItem("om-next");
+            if (!me) location.hash = "#/welcome?next=" + encodeURIComponent(next || "#/market");
+            else if (next) location.hash = next;
+            else route();
+            toast(me ? `Signed in as ${me.name}.` : "Signed in.");
+          } else if (event === "SIGNED_OUT") { setSignedOut(); if (ready) route(); }
+        } catch (err) { toast(friendly(err)); }
+      }, 0);
+    });
+    boot();
+  } else {
+    try { st = JSON.parse(localStorage.getItem(KEY)) || seedState(); } catch { st = seedState(); }
+    if (!st.seq) st = seedState();
+    S.users.forEach((u) => users.set(u.id, u));
+    me = S.me;
+    $("#demoNote").hidden = false;
+    renderUnread();
+    route();
+  }
 })();
