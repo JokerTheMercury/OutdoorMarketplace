@@ -22,6 +22,14 @@ The site runs in one of two modes:
   - A notice, and a check before sending, warn against sharing passwords, OTP codes or card details.
 - **Sign in** (`#/signin`): there are no passwords. People get an email with a link and a 6-digit code, then choose the name others see.
 - **Account** (`#/account`): your name, province and entries, and sign out.
+- **Manage** (`#/manage`), for managers only:
+  - an overview of the site
+  - reports, grouped by what they're about, with buttons to remove the post, suspend the person, or close the report
+  - everyone who signed up, with suspend and restore
+  - a log of every manager action
+  - adding and removing managers
+
+  In the demo you're a manager, and there are sample reports to try it on.
 - **Trading safely** (`#/safety`): trade tips.
 - **Light and dark themes:** the site follows your device setting. The moon/sun button switches between them, and your choice is remembered.
 
@@ -54,6 +62,8 @@ python3 -m http.server 8000
 ## Security in short
 
 - Every table has row-level security. You can only change or delete your own posts.
+- Managers are listed in a table the site can't write to. Every manager tool checks for a manager in the database, and every action is logged.
+- Managers can read a conversation only after someone in it reports it.
 - Conversations and messages are visible only to their two people.
 - Message photos are in a private bucket, served through links that expire after an hour.
 - Photo file names and owners are checked in the database. Everything shown on the page is escaped.
@@ -63,5 +73,4 @@ python3 -m http.server 8000
 
 - Editing a listing after posting. For now, delete it and post again.
 - Blocking another user.
-- A moderator screen. Reports and removals happen in the Supabase dashboard; see SETUP.md.
 - Paging: the newest 500 listings and threads load at once, which is fine for a young community.

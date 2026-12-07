@@ -87,6 +87,70 @@ check('Carol can report a listing', !(await C.c.from('reports').insert({ target_
 check('Carol cannot read reports', ((await C.c.from('reports').select('id')).data || []).length === 0);
 check('reporting as someone else is refused', !!(await C.c.from('reports').insert({ reporter: A.id, target_type: 'listing', target_id: L.id, reason: 'xxx' })).error);
 
+check('a report cannot be filed as already handled', !!(await C.c.from('reports').insert({ target_type: 'listing', target_id: L.id, reason: 'xxx', status: 'done' })).error);
+
+// managers: nobody can make themselves one, and the manager tools refuse everyone else
+check('Carol cannot make herself a manager', !!(await C.c.from('admins').insert({ user_id: C.id })).error);
+check('Carol is not a manager', (await C.c.rpc('whoami')).data?.admin === false);
+for (const [fn, args] of [['admin_overview', {}], ['admin_people', { p_q: '' }], ['admin_log', {}], ['admin_managers', {}],
+  ['admin_remove', { p_type: 'listing', p_id: L.id }], ['admin_ban', { p_user: A.id, p_ban: true, p_reason: 'test' }],
+  ['admin_resolve', { p_ids: [1], p_status: 'done' }], ['admin_add_manager', { p_email: 'x@test.local' }], ['admin_drop_manager', { p_user: A.id }]]) {
+  check(`Carol cannot run ${fn}`, !!(await C.c.rpc(fn, args)).error);
+}
+check('anon cannot run admin_overview', !!(await anon.rpc('admin_overview')).error);
+check('Carol cannot read the moderation log', ((await C.c.from('mod_log').select('id')).data || []).length === 0);
+check('Carol cannot run internal helpers', !!(await C.c.rpc('close_orphan_reports')).error);
+
+const D = await mk('dave'); await D.c.from('profiles').insert({ id: D.id, name: 'Dave', province: 'Bangkok' });
+await admin.from('admins').insert({ user_id: D.id });
+check('Dave is a manager', (await D.c.rpc('whoami')).data?.admin === true);
+check('Dave reads reports', ((await D.c.from('reports').select('id')).data || []).length >= 1);
+check('Dave cannot read an unreported conversation', ((await D.c.from('messages').select('id').eq('conversation_id', CID)).data || []).length === 0);
+check('Dave cannot open its photos either', !!(await D.c.storage.from('message-photos').createSignedUrl(mp.data?.path, 60)).error);
+check('Bob reports the conversation', !(await B.c.from('reports').insert({ target_type: 'conversation', target_id: CID, reason: 'Asked for my bank PIN' })).error);
+check('now Dave can read it', ((await D.c.from('messages').select('id').eq('conversation_id', CID)).data || []).length === 2);
+check('and open its photos', !(await D.c.storage.from('message-photos').createSignedUrl(mp.data?.path, 60)).error);
+check('Dave cannot write into it', !!(await D.c.from('messages').insert({ conversation_id: CID, body: 'hello' })).error);
+r = await D.c.rpc('admin_overview'); check('Dave sees the overview', !r.error && r.data.reports_open >= 2, r.error?.message);
+r = await D.c.rpc('admin_people', { p_q: 'carol' }); check('Dave finds Carol by email', !r.error && r.data.some((p) => p.id === C.id));
+
+r = await C.c.from('replies').insert({ thread_id: T.id, body: 'Buy cheap gear at my-spam-site' }).select().single(); const spam = r.data;
+await A.c.from('reports').insert({ target_type: 'reply', target_id: spam.id, reason: 'Spam' });
+r = await D.c.rpc('admin_remove', { p_type: 'reply', p_id: spam.id, p_note: 'Spam' }); check('Dave removes the spam reply', !r.error, r.error?.message);
+check('the reply is gone', ((await anon.from('replies').select('id').eq('id', spam.id)).data || []).length === 0);
+r = await D.c.from('reports').select('status').eq('target_type', 'reply').eq('target_id', spam.id); check('its report is closed', r.data?.length === 1 && r.data[0].status === 'done');
+r = await D.c.from('reports').select('id').eq('target_type', 'listing').eq('target_id', L.id);
+check('Dave dismisses the listing report', !(await D.c.rpc('admin_resolve', { p_ids: r.data.map((x) => x.id), p_status: 'dismissed', p_note: 'Looked fine' })).error);
+
+const up2 = await A.c.storage.from('listing-photos').upload(`${A.id}/${crypto.randomUUID()}.jpg`, jpg, { contentType: 'image/jpeg' });
+const L2 = (await A.c.from('listings').insert({ kind: 'sell', title: 'Fake Rolex', brand: 'x', cat: 'other', cond: 'New', price: 99, province: 'Bangkok', body: 'x', photos: [up2.data.path] }).select().single()).data;
+r = await D.c.rpc('admin_remove', { p_type: 'listing', p_id: L2.id }); check('Dave removes a listing and gets its photo paths', !r.error && r.data?.[0] === up2.data.path, r.error?.message);
+check('Dave deletes the photo file', ((await D.c.storage.from('listing-photos').remove([up2.data.path])).data || []).length === 1);
+check('Alice can delete her own photo file', ((await A.c.storage.from('listing-photos').remove([(await A.c.storage.from('listing-photos').upload(`${A.id}/${crypto.randomUUID()}.jpg`, jpg, { contentType: 'image/jpeg' })).data.path])).data || []).length === 1);
+check('Carol cannot delete Alice\'s photo files', ((await C.c.storage.from('listing-photos').remove([up.data.path])).data || []).length === 0);
+
+check('Dave cannot suspend himself', !!(await D.c.rpc('admin_ban', { p_user: D.id, p_ban: true, p_reason: 'oops' })).error);
+check('a suspension needs a reason', !!(await D.c.rpc('admin_ban', { p_user: C.id, p_ban: true, p_reason: '' })).error);
+check('Dave suspends Carol', !(await D.c.rpc('admin_ban', { p_user: C.id, p_ban: true, p_reason: 'Spamming the board' })).error);
+r = await C.c.rpc('whoami'); check('Carol is told she is suspended, and why', r.data?.banned === true && r.data?.reason === 'Spamming the board');
+check('suspended: cannot post a listing', !!(await C.c.from('listings').insert({ kind: 'sell', title: 'More spam', brand: 'x', cat: 'other', cond: 'New', price: 1, province: 'x', body: 'x' })).error);
+check('suspended: cannot start a thread', !!(await C.c.from('threads').insert({ topic: 'gear', title: 'More spam', body: 'x' })).error);
+check('suspended: cannot reply', !!(await C.c.from('replies').insert({ thread_id: T.id, body: 'spam' })).error);
+check('suspended: cannot start a conversation', !!(await C.c.rpc('start_conversation', { p_listing: L.id })).error);
+check('suspended: cannot report', !!(await C.c.from('reports').insert({ target_type: 'listing', target_id: L.id, reason: 'revenge' })).error);
+check('suspended: cannot lift her own suspension', ((await C.c.from('bans').delete().eq('user_id', C.id).select()).data || []).length === 0 && (await C.c.rpc('whoami')).data?.banned === true);
+check('suspended: can still read', ((await C.c.from('listings').select('id').eq('id', L.id)).data || []).length === 1);
+check('Dave restores Carol', !(await D.c.rpc('admin_ban', { p_user: C.id, p_ban: false })).error);
+check('Carol can reply again', !(await C.c.from('replies').insert({ thread_id: T.id, body: 'Sorry about that' })).error);
+check('suspend and remove posts', !(await D.c.rpc('admin_ban', { p_user: C.id, p_ban: true, p_reason: 'Again', p_remove_posts: true })).error);
+check("Carol's replies are gone", ((await anon.from('replies').select('id').eq('author', C.id)).data || []).length === 0);
+r = await D.c.rpc('admin_log'); check('everything is in the log', !r.error && r.data.filter((x) => ['remove', 'suspend', 'restore', 'dismiss'].includes(x.action)).length >= 5);
+check('Dave cannot make a suspended account a manager', !!(await D.c.rpc('admin_add_manager', { p_email: (await admin.auth.admin.getUserById(C.id)).data.user.email })).error);
+const bobEmail = (await admin.auth.admin.getUserById(B.id)).data.user.email;
+check('Dave adds Bob as a manager', !(await D.c.rpc('admin_add_manager', { p_email: bobEmail.toUpperCase() })).error && (await B.c.rpc('whoami')).data?.admin === true);
+check('Dave removes Bob as a manager', !(await D.c.rpc('admin_drop_manager', { p_user: B.id })).error && (await B.c.rpc('whoami')).data?.admin === false);
+await admin.from('admins').delete().eq('user_id', D.id);
+
 // cascade: Alice deletes listing -> conversation and messages go too
 check('Alice deletes her listing', ((await A.c.from('listings').delete().eq('id', L.id).select()).data || []).length === 1);
 check('its conversation is gone', ((await B.c.from('conversations').select('id').eq('id', CID)).data || []).length === 0);
