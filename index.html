@@ -36,6 +36,8 @@
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 L19 6 V11 C19 16 16 19 12 21 C8 19 5 16 5 11 V6 Z"/><path d="M9 12 L11 14 L15 10"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5 A8 8 0 1 1 9.5 4.5 A6.5 6.5 0 0 0 19.5 14.5 Z"/></symbol>
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5 V5 M12 19 V21.5 M2.5 12 H5 M19 12 H21.5 M5.3 5.3 L7 7 M17 17 L18.7 18.7 M5.3 18.7 L7 17 M17 7 L18.7 5.3"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="4"/><path d="M4.5 20.5 C5.5 16 8.5 14 12 14 C15.5 14 18.5 16 19.5 20.5"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21 V4"/><path d="M5 4 H17 L15 8 L17 12 H5"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12 L20 4 L14 20 L11 13 Z"/><path d="M11 13 L20 4"/></symbol>
 </svg>
 
@@ -51,6 +53,7 @@
       <a href="#/market" data-nav="market"><svg class="ico"><use href="#i-market"/></svg><span>Market</span></a>
       <a href="#/board" data-nav="board"><svg class="ico"><use href="#i-board"/></svg><span>Board</span></a>
       <a href="#/messages" data-nav="messages"><svg class="ico"><use href="#i-mail"/></svg><span>Messages</span><b class="badge" id="unread" hidden></b></a>
+      <a href="#/signin" data-nav="account" id="acct" hidden><svg class="ico"><use href="#i-user"/></svg><span id="acctName">Sign in</span></a>
     </nav>
     <button type="button" class="theme-btn" id="themeBtn" aria-pressed="false" title="Dark mode">
       <svg class="ico ico-moon"><use href="#i-moon"/></svg><svg class="ico ico-sun"><use href="#i-sun"/></svg>
@@ -60,7 +63,7 @@
   </div>
 </header>
 
-<div class="demo-note" role="note">
+<div class="demo-note" id="demoNote" role="note" hidden>
   <p><strong>Demo.</strong> Sample people, listings and threads. What you post is saved only in this browser and nobody else sees it.</p>
   <button type="button" class="link-btn" data-act="reset-demo">Reset demo</button>
 </div>
@@ -74,6 +77,21 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<dialog class="sheet report-dlg" id="reportDlg" aria-labelledby="reportTitle">
+  <form method="dialog" class="form" id="reportForm">
+    <h2 id="reportTitle">Report this</h2>
+    <p class="muted">Tell us what's wrong: a scam, something stolen, abuse, or spam. The person you report isn't told who reported them.</p>
+    <label class="fld"><span>What's wrong?</span><textarea name="reason" required minlength="3" maxlength="1000"></textarea></label>
+    <p class="form-err" id="reportErr" role="alert"></p>
+    <div class="dlg-acts">
+      <button type="submit" class="btn btn-stamp" value="send">Send report</button>
+      <button type="button" class="btn btn-ghost" id="reportCancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="config.js"></script>
+<script src="vendor/supabase.js"></script>
 <script src="data.js"></script>
 <script src="app.js"></script>
 </body>
