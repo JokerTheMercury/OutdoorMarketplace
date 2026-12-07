@@ -8,7 +8,13 @@ web
 
 ## Stack
 
-Static HTML/CSS/JS, no build step. Demo mode for now (user's choice): data is seeded sample content plus whatever the visitor creates, stored in the browser's localStorage, so nothing is shared between visitors yet. The data layer sits behind one module so a real backend (likely Supabase, as ThaiBeta uses) can replace it later.
+Static HTML/CSS/JS, no build step, hosted on GitHub Pages (user's choice). The backend is Supabase, a new project separate from ThaiBeta (user's choice), and it provides:
+- auth by email link or code (user's choice)
+- Postgres with row-level security
+- storage for photos
+- realtime for messages
+
+With an empty `config.js` the same code runs a demo on sample data saved in localStorage.
 
 ## Users
 
@@ -32,9 +38,12 @@ People browse listings by category and condition, post a listing with photos, pr
 
 ## Capabilities and Constraints
 
-- Demo only: a sample user is "logged in". Sample threads and listings are clearly marked as samples.
-- Photos are stored in localStorage as small resized data URLs in demo mode.
-- Undecided: real accounts, moderation and reporting, fees or ads, the real backend.
+- Live mode has real accounts: a public name and province, and the email is never shown.
+  - Listings, threads and replies are public. Messages and message photos are private to the two people in the conversation.
+  - Reports go to a table only the owner reads, and moderation happens in the Supabase dashboard.
+- Demo mode: a sample user is "logged in", and sample content is labelled as samples.
+- Not built yet: editing listings, blocking users, a moderator screen, paging past 500 items.
+- Undecided: fees or ads.
 
 ## Brand Commitments
 
